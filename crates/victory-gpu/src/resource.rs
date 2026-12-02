@@ -132,6 +132,67 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
     })
 }
 
+/// `VICTORY_TEXTURE_LAYOUT_CENSUS=1`: count, by swizzle class, what the
+/// title asks for, and the bytes each class would take. Linear textures
+/// are already laid out the way the PC wants, so a heap opened on the
+/// title's memory could hold them as they are; the swizzled ones would
+/// need the GPU to read the console's pattern, which nothing in the host
+/// pipeline does. The counts say whether the first class is worth the work.
+fn layout_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_LAYOUT_CENSUS").is_some_and(|v| v == "1"))
+}
+
+/// Textures and bytes seen, by class: linear, 4 KiB swizzled, 64 KiB
+/// swizzled, other.
+static CENSUS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// Records one texture's layout and size ([`footprint`]); nothing unless
+/// [`layout_census_on`].
+fn note_layout(swizzle: texture::Swizzle, bytes: u64) {
+    if !layout_census_on() {
+        return;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    let class = match swizzle {
+        texture::Swizzle::LINEAR => 0,
+        s if s.0 == 5 || s.0 == 6 || s.0 == 21 || s.0 == 22 || s.0 == 23 => 2,
+        s if s.0 == 9 || s.0 == 10 || s.0 == 17 || s.0 == 18 || s.0 == 24 || s.0 == 25 || s.0 == 26 || s.0 == 27 => 4,
+        s if s.0 == 1 || s.0 == 2 => 6,
+        _ => 6,
+    };
+    CENSUS[class].fetch_add(1, Relaxed);
+    CENSUS[class + 1].fetch_add(bytes, Relaxed);
+}
+
+/// The census line, once every ten seconds while it is on.
+pub(crate) fn say_census() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !layout_census_on() {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now < last + 10_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let c: Vec<u64> = CENSUS.iter().map(|v| v.load(Relaxed)).collect();
+    tracing::info!(
+        "texture layouts the title asks for: {} linear ({} MB), {} of a 4 KiB swizzle ({} MB), \
+         {} of a 64 KiB swizzle ({} MB), {} other ({} MB)",
+        c[0],
+        c[1] >> 20,
+        c[2],
+        c[3] >> 20,
+        c[4],
+        c[5] >> 20,
+        c[6],
+        c[7] >> 20
+    );
+}
+
 /// A texture's layout in console memory, as the console's layout library
 /// gives it (`victory-hle`'s `xg` serves the same): the description's
 /// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
@@ -156,7 +217,7 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         l if l & !0xff == 0x100 => Swizzle(l & 0xff),
         _ => return None,
     };
-    texture::Texture::new(&TextureDesc {
+    let texture = texture::Texture::new(&TextureDesc {
         dimension,
         width: u32::try_from(desc.width).ok()?,
         height: desc.height,
@@ -166,7 +227,11 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
         samples: desc.sample_count.max(1),
         swizzle,
     })
-    .ok()
+    .ok()?;
+    // What the title asks for, by layout: the census behind
+    // `VICTORY_TEXTURE_LAYOUT_CENSUS`.
+    note_layout(swizzle, texture.size);
+    Some(texture)
 }
 
 /// Bytes and alignment a resource takes: buffers their width (64 KiB
@@ -185,10 +250,8 @@ fn footprint(desc: &ResourceDesc) -> Option<AllocationInfo> {
         if !alignment.is_power_of_two() {
             return None;
         }
-        return Some(AllocationInfo {
-            size: t.size.checked_next_multiple_of(alignment)?,
-            alignment,
-        });
+        let size = t.size.checked_next_multiple_of(alignment)?;
+        return Some(AllocationInfo { size, alignment });
     }
     let bytes = if desc.dimension == BUFFER {
         desc.width
@@ -1023,6 +1086,16 @@ impl Drop for Memory {
     }
 }
 
+/// Title heaps made through the device: how many, and their bytes in all.
+pub(crate) static HEAPS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// [`HEAPS`], read.
+pub(crate) fn heap_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (HEAPS[0].load(Relaxed), HEAPS[1].load(Relaxed))
+}
+
 #[repr(C)]
 struct Heap {
     object: Object,
@@ -1046,6 +1119,24 @@ pub(crate) extern "system" fn create_heap(
         flags = format_args!("{:#x}", desc.flags),
         "heap"
     );
+    // The title's heaps in one place: how many, how big, and which memory
+    // the title asked for. `properties.pool` is the console's own split
+    // (1 = L0 = standard bandwidth, 2 = L1 = GPU optimal), which decides
+    // whether a heap may stay in the PC's memory or must be copied into the
+    // card's (`notes/memory-theory.md` §13).
+    HEAPS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HEAPS[1].fetch_add(desc.size, std::sync::atomic::Ordering::Relaxed);
+    if desc.size >= 8 << 20 {
+        tracing::info!(
+            mb = desc.size >> 20,
+            alignment = desc.alignment,
+            kind = desc.properties.kind,
+            pool = desc.properties.pool,
+            cpu_pages = desc.properties.cpu_pages,
+            flags = format_args!("{:#x}", desc.flags),
+            "title heap"
+        );
+    }
     if desc.alignment != 0 && !desc.alignment.is_power_of_two() {
         return E_INVALIDARG;
     }
@@ -1122,6 +1213,13 @@ struct Resource {
 pub(crate) struct HostTexture {
     pub(crate) texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     pub(crate) state: std::sync::atomic::AtomicU32,
+    /// The console's format number, kept so [`BY_FORMAT`] can be balanced
+    /// when this goes.
+    format: u32,
+    /// Whether the card may write it (a target, depth or unordered access
+    /// resource), and whether it has one level: both kept for [`BY_FORMAT`].
+    writable: bool,
+    single: bool,
     /// The bytes the host gives it.
     bytes: u64,
     /// Whether its contents come from title memory ([`fills`]): counted in
@@ -1131,6 +1229,11 @@ pub(crate) struct HostTexture {
     /// levels have been given. Its `bytes` are 0: what it holds of the card
     /// is counted there.
     pub(crate) tiled: Option<crate::tiles::Tiled>,
+    /// Placed over an opened heap instead of copied (`crate::inplace`): the
+    /// heap it lives in, which has to outlive it, and the bias from that
+    /// heap's first byte to the title memory's. Its `bytes` are 0 then: it
+    /// holds none of ours.
+    place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
 }
 
 /// What a title texture has on the host: its host copy and, for a depth
@@ -1171,6 +1274,126 @@ struct Hosted {
 pub(crate) static KINDS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
+/// `VICTORY_RESIDENCY_WHY=1`: how much of what this layer holds of the
+/// title's textures was used how recently, by age bucket.
+///
+/// The layer keeps a host copy of every title texture a submission
+/// samples, in a heap the card is meant to keep in its own memory. When
+/// that memory runs out the driver moves copies to the PC's, and they stay
+/// there until something asks for them - so the memory line shows five
+/// gigabytes of textures while the card shows a few hundred megabytes
+/// free. Who is resident is the driver's choice because this project makes
+/// none (`MakeResident` and `Evict` appear nowhere). This says whether a
+/// choice would pay: what was not sampled in the last second cannot need
+/// to be resident, and what has not been sampled in ten cannot need to be
+/// kept at all.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) static AGE: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// `VICTORY_RESIDENCY_WHY=1`: the age census is printed.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn residency_why_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_WHY").is_some_and(|v| v == "1"))
+}
+
+/// Buckets the host copies of title textures by how long ago a submission
+/// last sampled them, and says what each bucket holds. Counting and bytes
+/// a bucket: not used in the last 100 ms, in the last second, in the last
+/// ten, older than that, and never used at all.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn say_residency() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if !residency_why_on() {
+        return;
+    }
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now < last + 5_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    // Buckets by age of last use: under 100 ms, under a second, under ten
+    // seconds, older or never.
+    let mut counts = [0u64; 4];
+    // Held bytes, split by whether the texture has memory of its own or is
+    // given tiles level by level: the second kind is what the world phase
+    // is made of and this census missed it before.
+    let (mut own, mut tiled) = ([0u64; 4], [0u64; 4]);
+    {
+        let all = textures();
+        let moment = crate::host::moment();
+        for &at in all.iter() {
+            // SAFETY: a texture leaves the table before it is freed, under
+            // the lock held here (`Drop for Resource`).
+            let r = unsafe { &*(at as *const Resource) };
+            let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((host, _)) = made.as_ref() else {
+                continue;
+            };
+            let used = r.host.used.load(Relaxed);
+            let age = if used == 0 { u64::MAX } else { crate::host::age_ms(used, moment) };
+            let bucket = if age < 100 {
+                0
+            } else if age < 1_000 {
+                1
+            } else if age < 10_000 {
+                2
+            } else {
+                3
+            };
+            // A texture given tiles holds `full` bytes of the card at most;
+            // one with memory of its own holds what the host gave it.
+            let (bytes, is_tiled) = match &host.tiled {
+                Some(t) => (t.full, true),
+                None => (host.bytes, false),
+            };
+            if bytes == 0 {
+                continue;
+            }
+            counts[bucket] += 1;
+            if is_tiled {
+                tiled[bucket] += bytes;
+            } else {
+                own[bucket] += bytes;
+            }
+        }
+    }
+    let mb = |v: u64| v >> 20;
+    tracing::info!(
+        "what this layer holds of the title's textures, by how long ago a submission sampled them:          under 100 ms {} (own {} MB, tiled {} MB); under a second {} (own {} MB, tiled {} MB);          under ten seconds {} (own {} MB, tiled {} MB); older or never {} (own {} MB, tiled {} MB)",
+        counts[0],
+        mb(own[0]),
+        mb(tiled[0]),
+        counts[1],
+        mb(own[1]),
+        mb(tiled[1]),
+        counts[2],
+        mb(own[2]),
+        mb(tiled[2]),
+        counts[3],
+        mb(own[3]),
+        mb(tiled[3])
+    );
+    // And the rest of what this layer holds, in one line, so nothing is
+    // counted by the memory line without being named here.
+    let tiles_given = crate::tiles::given_total();
+    let staged = crate::texture::memory();
+    let kinds: Vec<u64> = KINDS.iter().map(|v| v.load(Relaxed)).collect();
+    tracing::info!(
+        "what else this layer holds: tiles given {} MB, staging {} buffers {} MB,          host copies of filled textures {} alive {} MB ({} let go of {} MB since the start, {} made again)",
+        mb(tiles_given),
+        staged[2],
+        mb(staged[1]),
+        kinds[0],
+        mb(kinds[1]),
+        kinds[2],
+        mb(kinds[3]),
+        kinds[4]
+    );
+}
+
 /// Every title texture alive (not buffers), by address: for the sweep and
 /// the memory line. A texture leaves the table before it is freed.
 #[cfg(windows)]
@@ -1180,6 +1403,61 @@ static TEXTURES: std::sync::Mutex<std::collections::BTreeSet<usize>> =
 #[cfg(windows)]
 fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize>> {
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `VICTORY_RESIDENT_ALL=1`: ask the card to hold every host texture of a
+/// title texture (and its twins) in its own memory.
+///
+/// A host texture is made in a `D3D12_HEAP_TYPE_DEFAULT` heap, which is the
+/// card's memory - but when that runs out the driver moves it into the
+/// PC's, and it stays there. The memory line shows that: `host textures`
+/// three gigabytes of a process's memory with the card near its limit.
+/// `MakeResident` asks for it back. If the number falls, a residency
+/// manager that keeps the frame's textures resident and evicts the rest
+/// has something to win; if it does not, this card cannot take them and
+/// the copies have to be smaller instead.
+pub(crate) fn make_resident_all() {
+    if !std::env::var_os("VICTORY_RESIDENT_ALL").is_some_and(|v| v == "1") {
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    use windows::core::Interface as _;
+    use windows::Win32::Graphics::Direct3D12::ID3D12Pageable;
+    let mut objects: Vec<Option<ID3D12Pageable>> = Vec::new();
+    {
+        let all = textures();
+        for &at in all.iter() {
+            // SAFETY: a texture leaves the table before it is freed, under
+            // the lock held here.
+            let r = unsafe { &*(at as *const Resource) };
+            let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((texture, twin)) = made.as_ref() {
+                if let Ok(p) = texture.texture.cast::<ID3D12Pageable>() {
+                    objects.push(Some(p));
+                }
+                if let Some(twin) = twin {
+                    if let Ok(p) = twin.colour.texture.cast::<ID3D12Pageable>() {
+                        objects.push(Some(p));
+                    }
+                }
+            }
+        }
+    }
+    if objects.is_empty() {
+        return;
+    }
+    // SAFETY: live objects of the device, each of which the runtime counts.
+    let result = unsafe { host.device.MakeResident(&objects) };
+    // Every second, not once: host copies are made lazily, so the count
+    // grows from one texture to thousands as the title touches more, and
+    // what matters is whether the `host textures` megabytes fall once they
+    // are asked for.
+    match &result {
+        Ok(()) => tracing::info!(objects = objects.len(), "every host texture asked to be resident in the card's memory (VICTORY_RESIDENT_ALL=1)"),
+        Err(e) => tracing::warn!(error = %e, objects = objects.len(), "the card refused to make every host texture resident"),
+    }
 }
 
 /// The title textures the host renders to or writes (targets, depth,
@@ -1304,6 +1582,26 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         if !make || r.host.refused.load(Relaxed) {
             return None;
         }
+        // `VICTORY_HOST_TEXTURES_MB`: the most system memory this layer's host
+        // copies of textures may hold. Unset: no limit, as before.
+        //
+        // Why a cap rather than better reclamation: measured 2026-11-30
+        // (`run-20261130-223906`), `sweep` let go of 1,567 copies totalling
+        // 378.7 MB across a whole run while 2,995 MB stayed alive, and 4,252
+        // textures had no host copy yet (7,281 MB of title memory still to be
+        // copied). The sweep only takes copies that **no list and no slot
+        // hold**, and during the world load almost every texture a submission
+        // samples is held by one, so it reclaims a tenth of what piles up.
+        // A cap puts a ceiling on the pile instead of hoping to shrink it.
+        //
+        // What it costs: a texture over the cap is `refused`, so it never gets
+        // a host copy and the card samples nothing for it - a missing or black
+        // texture, and it stays that way (the refusal is remembered). That is
+        // the trade: bounded memory, some textures gone.
+        if !crate::host::textures_room(host_bytes_estimate(&r.desc)) {
+            r.host.refused.store(true, Relaxed);
+            return None;
+        }
         let clear = r
             .host
             .clear
@@ -1347,13 +1645,47 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 texture = reserved;
             }
         }
-        let texture = match texture {
+        let mut placed: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)> = None;
+        let mut texture = match texture {
             Some(texture) => Some(texture),
-            None => host_texture(&r.desc, r.host.state, clear),
+            None => {
+                // `VICTORY_TEXTURE_IN_PLACE=1`: what this texture's own
+                // memory would allow, counted before the copy is made
+                // (`inplace::note_texture_ask`; nothing is placed).
+                if let Some(info) = footprint(&r.desc) {
+                    crate::inplace::note_texture_ask(r.data() as u64, info.size);
+                }
+                // `VICTORY_TEXTURE_PLACE=1`: read the title's own bytes
+                // where they lie instead of copying them into a host texture
+                // of ours. It has to be asked **here**, before the copy is
+                // made: the first version asked after it, when the copy had
+                // already been made and the answer was always "nothing to
+                // do" (run 20261129-164913: 0 placements with the switch on).
+                //
+                // Measured before this was written
+                // (`inplace::note_texture_ask`, run 20261129-162900): of
+                // 4,580 MB of title texture memory, 1,870 MB can be placed
+                // and 2,710 MB cannot - a view with holes, or several
+                // places. So this covers 41% and the copy stays for the
+                // rest; it is a switch, and off, until a run shows the
+                // pictures.
+                if crate::inplace::place_textures()
+                    && let Some((texture, heap, bias)) = place_title_texture(this, &r.desc, r.host.state)
+                {
+                    placed = Some((texture, heap, bias));
+                } else {
+                    texture = host_texture(&r.desc, r.host.state, clear);
+                }
+                texture
+            }
         };
-        let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
-            return None;
+        let (texture, in_place) = match (texture, placed) {
+            (Some(texture), _) => (texture, None),
+            (None, Some((texture, heap, bias))) => (texture, Some((heap, bias))),
+            (None, None) => {
+                r.host.refused.store(true, Relaxed);
+                return None;
+            }
         };
         let twin = twin_texture(&r.desc, &texture);
         // One line per depth texture with unordered access: its address is
@@ -1368,10 +1700,20 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             );
         }
         let state = crate::host::legal_state(&texture, crate::host::texture_state(r.host.state));
-        let mut host = match tiled {
-            Some(tiled) => HostTexture::new_tiled(texture, state, tiled),
-            None => HostTexture::new(texture, state),
+        let mut host = match (in_place.as_ref(), tiled) {
+            (Some((heap, bias)), _) => HostTexture::new_in_place(texture, state, heap.clone(), *bias),
+            (None, Some(tiled)) => HostTexture::new_tiled(texture, state, tiled),
+            (None, None) => HostTexture::new(texture, state),
         };
+        // `filled` is "the title fills this texture itself" (`fills`), and a
+        // placed texture is exactly that - its bytes are the title's own, read
+        // where they lie. The first version of this line excluded placed ones
+        // (`in_place.is_none() && fills(..)`), which said "this texture is
+        // neither filled by the title nor rendered by us": nothing then kept
+        // its contents in step with the memory, and the title's own
+        // bookkeeping had nothing to find (`+0xf6349`, `+0xf2c78d`,
+        // `+0x2215c35` - three faults, one of them a bitmap index run off the
+        // end of its table).
         host.filled = fills(&r.desc);
         if host.filled {
             KINDS[0].fetch_add(1, Relaxed);
@@ -1926,8 +2268,156 @@ pub(crate) fn census() -> [u64; 10] {
 /// Host textures alive (the title's and the twins) and the bytes the host
 /// gives them, for the memory line.
 #[cfg(windows)]
+/// The host textures alive, by the console's format number: how many, and
+/// how many bytes of the PC's memory they hold.
+///
+/// This is the question a BC decoder has to answer before it is worth
+/// writing: which formats the title actually codes in, and how much memory
+/// each one costs. A format number is the console's, not DXGI's, so the
+/// numbers here are read back and identified rather than assumed.
+pub(crate) static BY_FORMAT: std::sync::Mutex<Vec<ByFormat>> = std::sync::Mutex::new(Vec::new());
+
+/// One format's totals. `writable` counts the textures the card may render
+/// into or write through a UAV - the ones a shader cannot read in place;
+/// `single` counts those of one level, which are the simplest to read in
+/// place (no mip tail to walk).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ByFormat {
+    pub(crate) format: u32,
+    pub(crate) count: u64,
+    pub(crate) bytes: u64,
+    pub(crate) writable: u64,
+    pub(crate) writable_bytes: u64,
+    pub(crate) single: u64,
+    pub(crate) single_bytes: u64,
+}
+
+/// Adds (or takes away, with `delta` of -1) one texture: its format, its
+/// bytes, and whether the card may write it and whether it has one level.
+pub(crate) fn note_format(format: u32, bytes: u64, writable: bool, single: bool, delta: i64) {
+    let Ok(mut by) = BY_FORMAT.lock() else {
+        return;
+    };
+    let row = match by.iter_mut().find(|r| r.format == format) {
+        Some(row) => row,
+        None => {
+            if delta < 0 {
+                return;
+            }
+            by.push(ByFormat { format, ..Default::default() });
+            by.last_mut().expect("just pushed")
+        }
+    };
+    let step = |n: &mut u64, b: &mut u64| {
+        if delta > 0 {
+            *n += 1;
+            *b += bytes;
+        } else {
+            *n = n.saturating_sub(1);
+            *b = b.saturating_sub(bytes);
+        }
+    };
+    step(&mut row.count, &mut row.bytes);
+    if writable {
+        step(&mut row.writable, &mut row.writable_bytes);
+    }
+    if single {
+        step(&mut row.single, &mut row.single_bytes);
+    }
+}
+
+/// The tally as lines, heaviest first: the format, how many, and the MB.
+pub(crate) fn formats_report() -> Vec<String> {
+    let Ok(by) = BY_FORMAT.lock() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<ByFormat> = by.iter().copied().filter(|r| r.count > 0).collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+    let mut out = Vec::new();
+    let (mut count, mut bytes) = (0u64, 0u64);
+    // What a plan to read the title's memory in place could take: the
+    // textures the card may not write.
+    let (mut readable, mut readable_bytes) = (0u64, 0u64);
+    let (mut single, mut single_bytes) = (0u64, 0u64);
+    for r in &rows {
+        count += r.count;
+        bytes += r.bytes;
+        readable += r.count - r.writable;
+        readable_bytes += r.bytes - r.writable_bytes;
+        single += r.single;
+        single_bytes += r.single_bytes;
+        let writable = if r.writable > 0 {
+            format!(" ({} of {} MB the card may write)", r.writable, r.writable_bytes >> 20)
+        } else {
+            String::new()
+        };
+        out.push(format!(
+            "host textures by format: f{:x} — {} of {} MB, {} of {} MB one level{writable}",
+            r.format,
+            r.count,
+            r.bytes >> 20,
+            r.single,
+            r.single_bytes >> 20
+        ));
+    }
+    out.push(format!(
+        "host textures by format: {count} in all of {} MB, of which {readable} of {} MB the card may not write and {single} of {} MB are one level",
+        bytes >> 20,
+        readable_bytes >> 20,
+        single_bytes >> 20
+    ));
+    out
+}
+
 pub(crate) static HOST_TEXTURES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Host texture bytes by DXGI format, so "what would BC7 -> BC1 save" has a
+/// number instead of a guess.
+///
+/// Why it matters (2026-12-01): the target is a 16 GB / 6-8 GB machine, and the
+/// console's 13.5 GB budget is 10 GB of GPU-side data + 3.5 GB of CPU-side. A
+/// 6 GB card has about 5.3 GB usable, so the GPU side has to shrink by ~47%.
+/// Texture formats are the one place that can give up that much without new
+/// hardware - BC7 is 8 bits a pixel, BC1 is 4 - so the split between them
+/// decides whether the target is reachable at all.
+///
+/// Indexed by a coarse class rather than all 100+ formats: what the decision
+/// needs is "how many bytes are in a block format that could be halved".
+pub(crate) static TEXTURE_FORMATS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// Which [`TEXTURE_FORMATS`] slot a DXGI format falls in.
+pub(crate) fn texture_format_class(format: u32) -> usize {
+    match format {
+        // BC1/BC4: 4 bits a pixel, already the cheap end.
+        70..=72 | 79..=81 => 0,
+        // BC2/BC3/BC5: 8 bits a pixel.
+        73..=75 | 82..=84 => 1,
+        // BC6H/BC7: 8 bits a pixel, and BC7 is what a halving would target.
+        94..=99 => 2,
+        // Uncompressed 32-bit colour (R8G8B8A8, B8G8R8A8, R10G10B10A2, ...).
+        10..=12 | 24..=29 | 87..=91 => 3,
+        // Uncompressed 16-bit and smaller.
+        13..=23 | 30..=41 | 49..=58 => 4,
+        // Depth formats.
+        44..=45 | 52..=53 | 90..=91 => 5,
+        // Anything else.
+        _ => 6,
+    }
+}
+
+/// Names for [`TEXTURE_FORMATS`], in its order.
+pub(crate) const TEXTURE_FORMAT_NAMES: [&str; 8] = [
+    "BC1/BC4 (4bpp)",
+    "BC2/BC3/BC5 (8bpp)",
+    "BC6H/BC7 (8bpp)",
+    "uncompressed 32-bit",
+    "uncompressed <=16-bit",
+    "depth",
+    "other",
+    "count",
+];
 
 /// The bytes the host allocates for `texture`.
 #[cfg(windows)]
@@ -1949,12 +2439,54 @@ impl HostTexture {
         let bytes = host_bytes(&texture);
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+        // SAFETY: a plain description of a resource we hold.
+        let desc = unsafe { texture.GetDesc() };
+        let format = desc.Format.0 as u32;
+        {
+            let class = texture_format_class(format);
+            if class < 7 {
+                TEXTURE_FORMATS[class].fetch_add(bytes, Relaxed);
+            }
+            TEXTURE_FORMATS[7].fetch_add(1, Relaxed);
+        }
+        const TARGET_DEPTH_UNORDERED: i32 = 0x7;
+        let writable = desc.Flags.0 & TARGET_DEPTH_UNORDERED != 0;
+        let single = desc.MipLevels <= 1;
+        note_format(format, bytes, writable, single, 1);
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
+            format,
+            writable,
+            single,
             bytes,
             filled: false,
             tiled: None,
+            place: None,
+        }
+    }
+
+    /// A texture placed over an opened heap: the card reads the title's own
+    /// memory and nothing is copied (`crate::inplace`). Counted as a host
+    /// texture of no bytes, like [`HostTexture::new_tiled`], because it
+    /// holds none of the PC's.
+    fn new_in_place(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        state: u32,
+        heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+        bias: u64,
+    ) -> HostTexture {
+        HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        HostTexture {
+            texture,
+            state: std::sync::atomic::AtomicU32::new(state),
+            format: 0,
+            writable: false,
+            single: false,
+            bytes: 0,
+            filled: true,
+            tiled: None,
+            place: Some((heap, bias)),
         }
     }
 
@@ -1969,9 +2501,13 @@ impl HostTexture {
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
+            format: 0,
+            writable: false,
+            single: false,
             bytes: 0,
             filled: false,
             tiled: Some(tiled),
+            place: None,
         }
     }
 }
@@ -1982,6 +2518,9 @@ impl Drop for HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
+        if self.format != 0 {
+            note_format(self.format, self.bytes, self.writable, self.single, -1);
+        }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);
             KINDS[1].fetch_sub(self.bytes, Relaxed);
@@ -2036,6 +2575,42 @@ pub(crate) fn host_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
     hosted(this, true).map(|made| made.0)
 }
 
+/// What a title texture's host copy will probably cost, from its description
+/// alone: the widest mip's bytes, since a copy is made at full size whatever
+/// the mips hold. Only used to decide `VICTORY_HOST_TEXTURES_MB`, so an
+/// estimate a little high is the safe direction.
+#[cfg(windows)]
+pub(crate) fn host_bytes_estimate(desc: &ResourceDesc) -> u64 {
+    let bpp = element(desc.format).map_or(4, |e| u64::from(e.1.max(1)));
+    let w = u64::from(desc.width);
+    let h = u64::from(desc.height.max(1));
+    let d = u64::from(desc.depth_or_array_size.max(1));
+    (w * h * d * bpp).max(64 << 10)
+}
+
+/// Whether title texture `this` was **placed over its own memory** instead of
+/// being copied into a host texture of ours (`crate::inplace::place_textures`).
+///
+/// The difference matters to `crate::texture::upload`: a placed texture has no
+/// staging buffer (there is nothing to detile - its bytes are the title's, read
+/// where they lie), so `upload` had nothing to record for it and returned. The
+/// upload path is what the title waits on (press-any-key responses fell from
+/// 8,649 textures / 2,523 MB to 475 / 100 MB when it stood empty), so a placed
+/// texture that records nothing leaves that path thinner than it was.
+///
+/// Note this is *our* placement (`HostTexture::place`), not `host.placed` -
+/// that one says the **title** placed the texture in its own memory, which is
+/// a different fact and is what `VICTORY_TEXTURE_PLACE_TILED_ONLY` filters on.
+#[cfg(windows)]
+pub(crate) fn placed_over_memory(this: This) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    let r = resource(this);
+    let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    made.as_ref().is_some_and(|(host, _)| host.place.is_some())
+}
+
 /// A host texture like the title's: same description, in GPU memory,
 /// without the console's layout and flags.
 #[cfg(windows)]
@@ -2047,21 +2622,24 @@ fn host_texture(
     host_texture_as(desc, state, clear, false)
 }
 
-/// [`host_texture`]; `reserved`: without memory of its own, to be given
-/// tiles level by level (`crate::tiles`).
+/// The description the host is given for a title texture, and the clear value
+/// that names it: every conversion a title's description needs to become a
+/// host one, in one place.
+///
+/// [`host_texture_as`] and [`place_title_texture`] both go through this. They
+/// did not, once: the placed path copied only `pc_format` and skipped the
+/// rest - depth targets that are also unordered access, typeless depth,
+/// sRGB unordered access - so a placed texture's format could disagree with
+/// what the title's own views ask for, and a query on it came back null
+/// (run 20261129-180815: `+0xf6349`, a `movzx eax, byte [rax + 0xf]` on a
+/// null that the branch above it did test for).
 #[cfg(windows)]
-fn host_texture_as(
-    desc: &ResourceDesc,
-    state: u32,
-    clear: *const c_void,
-    reserved: bool,
-) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
-    use windows::Win32::Graphics::Direct3D12::*;
+fn host_desc(desc: &ResourceDesc, clear: *const c_void) -> (ResourceDesc, Option<[u32; 5]>) {
     const PC_FLAGS: u32 = 0xf; // render target, depth, UAV, no shader access
-    if desc.dimension == BUFFER {
-        return None;
-    }
-    let host = crate::host::host()?;
+    const DEPTH: u32 = 2;
+    const UNORDERED: u32 = 4;
+    const TARGET: u32 = 1;
+    const DENY_SHADER_RESOURCE: u32 = 8;
     let mut d = *desc;
     d.layout = 0;
     d.alignment = 0;
@@ -2070,8 +2648,6 @@ fn host_texture_as(
     // allows both; the title's shadow maps ask for it).
     // The host copy loses the unordered access: shaders write a colour
     // twin instead ([`Twin`]).
-    const DEPTH: u32 = 2;
-    const UNORDERED: u32 = 4;
     if d.flags & DEPTH != 0 {
         if d.flags & UNORDERED != 0 {
             DEPTH_UNORDERED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2079,11 +2655,9 @@ fn host_texture_as(
         d.flags &= !UNORDERED;
     }
     d.format = pc_format(d.format);
-    const TARGET: u32 = 1;
     if d.flags & (TARGET | UNORDERED) != 0 {
         d.format = target_format(d.format);
     }
-    const DENY_SHADER_RESOURCE: u32 = 8;
     if d.flags & DENY_SHADER_RESOURCE == 0
         && let Some(&(_, typeless)) = DEPTH_FORMATS.iter().find(|&&(f, _)| f == d.format)
     {
@@ -2105,6 +2679,24 @@ fn host_texture_as(
         }
         value
     });
+    (d, clear_value)
+}
+
+/// [`host_texture`]; `reserved`: without memory of its own, to be given
+/// tiles level by level (`crate::tiles`).
+#[cfg(windows)]
+fn host_texture_as(
+    desc: &ResourceDesc,
+    state: u32,
+    clear: *const c_void,
+    reserved: bool,
+) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    if desc.dimension == BUFFER {
+        return None;
+    }
+    let host = crate::host::host()?;
+    let (mut d, clear_value) = host_desc(desc, clear);
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
@@ -2151,6 +2743,177 @@ fn host_texture_as(
         });
     }
     texture
+}
+
+/// `VICTORY_TEXTURE_PLACE=1`: the title texture `this` placed over its own
+/// memory, in the console's own tiling, with no host copy of ours.
+///
+/// Returns the texture, the heap it lives in (which must outlive it) and the
+/// bias from that heap's first byte to the title memory's, or `None` and the
+/// copy is made as before.
+///
+/// What this rests on, all measured on this machine (`vkd3d_cost`): a heap
+/// opened over host memory takes a texture in any of the three tiled
+/// layouts, `row-major` alone is refused, and a shader reading that memory
+/// gets 90.8% of the card's own bandwidth. What it does not rest on is the
+/// console's tiling matching the driver's - `vkd3d` says as much ("a texture
+/// in this heap is laid out by the driver, not by the console, so what it
+/// shows may be wrong") - which is why the switch is off until a run's
+/// pictures say otherwise.
+#[cfg(windows)]
+fn place_title_texture(
+    this: This,
+    desc: &ResourceDesc,
+    state: u32,
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    crate::inplace::note_placed_ask();
+    if !crate::inplace::place_textures() {
+        return None;
+    }
+    let r = resource(this);
+    let Some(info) = footprint(desc) else {
+        crate::inplace::note_door(0);
+        return None;
+    };
+    // Every ask is counted by shape, placed or not (`inplace::say_shapes`):
+    // which kinds can be placed is the question that picks a rule better
+    // than a byte cap.
+    let shape = (desc.format, desc.dimension, u32::from(desc.mip_levels));
+    // `VICTORY_TEXTURE_PLACE_FORMATS`: the kinds that can be placed at all
+    // (see `inplace::place_formats` and the shape census).
+    if !crate::inplace::place_shape(shape.0) {
+        crate::inplace::note_door(1);
+        return None;
+    }
+    // `VICTORY_TEXTURE_PLACE_TILED_ONLY=1` / `..._SKIP_TILED=1`: whether a
+    // texture the title placed itself may be placed here (see `tiled_filter`).
+    if !crate::inplace::place_allows_title_placed(r.host.placed.load(std::sync::atomic::Ordering::Relaxed)) {
+        crate::inplace::note_door(2);
+        return None;
+    }
+    // `VICTORY_TEXTURE_PLACE_ONE_LEVEL=1`: only one-level textures the card
+    // may not write. No BC format can be a target or an unordered access
+    // resource, so the formats this layer decodes in place pass by
+    // construction; the one-level part is what narrows the set.
+    if crate::inplace::one_level_only()
+        && (desc.mip_levels > 1
+            // The same three bits `fills` and the format tally use: a
+            // target, a depth resource, or one with unordered access.
+            || desc.flags & 0x7 != 0)
+    {
+        crate::inplace::note_door(if desc.mip_levels > 1 { 3 } else { 4 });
+        return None;
+    }
+    // `VICTORY_TEXTURE_PLACE_COUNT`: how many. Measured 2026-11-29 the count
+    // is the real limit, not the kind (see `place_count_most`).
+    if !crate::inplace::texture_place_count_room() {
+        crate::inplace::note_door(5);
+        return None;
+    }
+    // `VICTORY_TEXTURE_PLACE_MB`: place some, not all (see `place_most`).
+    if !crate::inplace::texture_place_room(info.size) {
+        crate::inplace::note_shape(shape.0, shape.1, shape.2, crate::inplace::Shape::OverCap, info.size);
+        crate::inplace::note_door(6);
+        return None;
+    }
+    let start = r.data() as u64;
+    let host = crate::host::host()?;
+    // Every conversion the host needs, the same ones `host_texture_as`
+    // makes (`host_desc`), plus `ALLOW_CROSS_ADAPTER`: the heap opened over
+    // host memory is cross-adapter shared, and vkd3d refuses any resource in
+    // it that does not say so.
+    //
+    // One layout only. vkd3d decides a texture's tiling from its **format**
+    // (`resource.c:919`: `image_info->tiling = format->vk_image_tiling`) and
+    // `desc->Layout` only takes part in validation, so
+    // 64KB_STANDARD_SWIZZLE, 64KB_UNDEFINED_SWIZZLE and UNKNOWN produce the
+    // same VkImage and the same memory requirements - asking for each in turn
+    // was three times the same answer (run 20261129-170159: all three refused
+    // with the same code). Standard swizzle is asked for because it is the
+    // one closest to the console's own.
+    let (mut d, _) = host_desc(desc, std::ptr::null());
+    d.layout = D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE.0 as u32;
+    d.alignment = 0;
+    d.flags |= D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER.0 as u32;
+    // What the driver wants for this image, asked before the heap is opened.
+    // It is the console's footprint plus whatever optimal tiling pads on for
+    // its mip tail and tile granularity - measured 5% to 36% more, in
+    // vkd3d's own words (`resource.c:4738`, "Heap too small for the
+    // texture", `heap=65536 offset=0 size=89088 align=1024`). A heap opened
+    // exactly over the footprint therefore refuses the texture with
+    // E_INVALIDARG even when the layout is right, which is what turned down
+    // `f67` (BC2, 190 MB) and `f42` (104 MB) in the shape census.
+    let want = {
+        // SAFETY: the description has the host layout (the same conversions
+        // `host_texture_as` relies on when it passes `&raw const d`).
+        let d3d: &D3D12_RESOURCE_DESC = unsafe { &*std::ptr::from_ref(&d).cast() };
+        // SAFETY: a live device and a description of ours.
+        unsafe { host.device.GetResourceAllocationInfo(0, &[*d3d]) }.SizeInBytes
+    };
+    // The buffer `place_for` puts in the heap is not wanted here, only the
+    // heap itself; it is dropped, and the heap outlives it because the heap
+    // is what the texture is placed on.
+    // A texture is memory the title shows through views, not a buffer: the
+    // `window` road (`level() >= 1`) is the one that covers it, and the
+    // buffer road needs `VICTORY_INPLACE=2`. Passing `false` here was the
+    // first version's mistake - `place_for` refused at its first line and
+    // nothing was ever placed (run 20261129-164346: 0 placements).
+    let placed = match crate::inplace::place_for_at_least(start, info.size, want, true) {
+        Some(placed) => placed,
+        None => {
+            // The one refusal that used to return through `?` without a word:
+            // on 2026-11-30 a run arrived here 2,019 times (`asks=2019`), had
+            // every door read 0 and placed nothing, because this is where it
+            // turned every texture down. A door of its own is the difference
+            // between "the switch was off" and "the heap could not be had".
+            crate::inplace::note_shape(shape.0, shape.1, shape.2, crate::inplace::Shape::NoHeap, info.size);
+            crate::inplace::note_door(8);
+            return None;
+        }
+    };
+    let mut texture: Option<ID3D12Resource> = None;
+    // SAFETY: a live heap, a description of ours, an out pointer of ours.
+    let made = unsafe {
+        host.device.CreatePlacedResource(
+            &placed.heap,
+            placed.bias,
+            (&raw const d).cast(),
+            D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32),
+            None,
+            &mut texture,
+        )
+    };
+    let Some(texture) = texture.filter(|_| made.is_ok()) else {
+        // Refused: say why, once per few, so a run says whether the driver
+        // will take a texture in this heap at all.
+        crate::inplace::note_shape(shape.0, shape.1, shape.2, crate::inplace::Shape::Refused, info.size);
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+            tracing::warn!(
+                start = format_args!("{start:#x}"),
+                bytes = info.size,
+                driver_wants = want,
+                dimension = desc.dimension,
+                format = desc.format,
+                mips = desc.mip_levels,
+                error = %made.map_or_else(|e| format!("{:#010x} {e}", e.code().0), |()| "none".to_owned()),
+                "a title texture in an opened heap: refused"
+            );
+        }
+        return None;
+    };
+    crate::inplace::note_texture_placed(info.size);
+    crate::inplace::note_placed_kind(start as usize, info.size);
+    crate::inplace::note_shape(shape.0, shape.1, shape.2, crate::inplace::Shape::Placed, info.size);
+    crate::host::name(&texture, || format!("title texture {start:#x}+{:#x} in place", info.size));
+    tracing::info!(
+        start = format_args!("{start:#x}"),
+        bytes = info.size,
+        driver_wants = want,
+        "a title texture placed in its own memory: no host copy"
+    );
+    Some((texture, placed.heap, placed.bias))
 }
 
 /// The host copy of title texture `this` if it is made and was made

@@ -157,6 +157,25 @@ struct Checks {
 /// made on the GPU. A run of the title then finds them there instead of
 /// translating each at its first use.
 pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()> {
+    // The two host facts the shader cache's key carries are the device's to
+    // give (`translation_fingerprint`), and a warm-up makes no device: they
+    // stay at their defaults and every translation lands under a key no run
+    // ever asks for — 2,958 of 2,960 shaders translated again, none found in
+    // the cache (2026-11-26). `VICTORY_HOST_WAVE` and `VICTORY_VIEW_LIMIT`
+    // say what a run's log says of the host ("views=1000000", "widest wave
+    // 32"), so the warm-up files them where the run will look.
+    if let Some(lanes) = std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.trim().parse::<u32>().ok())
+        && lanes > 0
+    {
+        victory_shader::emit::set_host_max_wave(lanes);
+        println!("warm-up      the host's widest wave {lanes}, as VICTORY_HOST_WAVE says");
+    }
+    if let Some(null_slot) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.trim().parse::<u32>().ok())
+        && null_slot > 0
+    {
+        victory_shader::emit::set_view_heap_limit(null_slot);
+        println!("warm-up      the host's view heap limit {null_slot}, as VICTORY_VIEW_LIMIT says");
+    }
     // `--warm all`: every container found, whatever its hash.
     let all = file.as_os_str() == "all";
     let mut wanted: HashSet<String> = HashSet::new();

@@ -366,7 +366,18 @@ pub fn emit(
     };
     // (a mask with lanes elsewhere is only helped by the exact forms: not by each half-wave
     // on its own)
-    let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
+    //
+    // `VICTORY_WAVE_LOCAL=any` lets it be tried that way too. A program that
+    // exchanges a lane mask where not every lane runs stops here otherwise,
+    // and a title that needs it loses whatever the program was for: on one
+    // title the ray-tracing structure builder's stages run all or none, so
+    // three such programs cost it 335 to 1,481 draws a frame for the whole
+    // run. The last resort below gives each host wave its own mask, so a
+    // mask that spans the console's 64 lanes answers as two 32-lane ones -
+    // a result that need not match the console's, which is why the exact
+    // forms are tried first and this is off unless asked for.
+    let exact_only = !std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "any")
+        && matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
     if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
         let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {

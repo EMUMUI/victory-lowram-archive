@@ -272,6 +272,17 @@ pub(crate) fn read_back(
     read_back_of(device, list, texture, 0)
 }
 
+/// Whether to also save what the swap chain holds, beside the title's own frame.
+///
+/// The title's texture can be correct while the window shows something else: the
+/// copy into the back buffer is a second step with its own states and its own
+/// index. `VICTORY_CAPTURE_BACK=1` saves that too, as `back-<n>.png`, so the two
+/// can be compared shot for shot.
+pub(crate) fn back_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_BACK").is_some())
+}
+
 /// As [`read_back`], of subresource `sub` (the stencil plane of a
 /// one-level, one-slice depth-stencil texture is subresource 1).
 pub(crate) fn read_back_of(
@@ -371,6 +382,37 @@ pub(crate) fn save_read_back(
         let len = f.RowPitch as usize * f.Height as usize;
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
         save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        buffer.Unmap(0, None);
+    }
+}
+
+/// As [`save_read_back`], into `back-<n>.png` instead of `frame-<n>.png`: what
+/// the swap chain held, for comparing against the texture it was copied from.
+pub(crate) fn save_read_back_named(
+    frame: u64,
+    prefix: &str,
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    let f = footprint.Footprint;
+    let bgra = match f.Format {
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
+        other => {
+            tracing::warn!(format = other.0, "back buffer not saved: not 8-bit color");
+            return;
+        }
+    };
+    let mut data = std::ptr::null_mut();
+    // SAFETY: a READBACK buffer just written by a finished copy; the mapping
+    // spans the footprint's rows.
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return;
+        }
+        let len = f.RowPitch as usize * f.Height as usize;
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+        save_as(&format!("{prefix}-{frame}"), f.Width, f.Height, f.RowPitch as usize, bgra, rows);
         buffer.Unmap(0, None);
     }
 }

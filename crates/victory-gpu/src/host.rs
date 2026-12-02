@@ -115,6 +115,14 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
+/// How many milliseconds ago `moment` was, by the same packing
+/// [`long_ago`] reads: the low word counts tenths of a millisecond, the
+/// high one frames. For the census that asks how old a use is, where
+/// [`long_ago`] only answers yes or no.
+pub(crate) fn age_ms(moment: u64, now: u64) -> u64 {
+    ((now & 0xffff_ffff).saturating_sub(moment & 0xffff_ffff)) / 10
+}
+
 /// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
 pub(crate) fn available_physical_ram() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -208,6 +216,7 @@ fn sweep() {
         return;
     }
     crate::pipeline::trim_library();
+    crate::resource::make_resident_all();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
     crate::resource::let_go_idle();
@@ -412,6 +421,18 @@ fn video_memory_line() {
         then[3] >> 20,
         now[4].saturating_sub(then[4]) >> 20,
     );
+    // Which formats the title codes in, and what each costs: the question a
+    // BC decoder has to answer before it is worth writing. Every thirtieth
+    // line, so the numbers have settled (about every half minute at five
+    // seconds a line), and often enough that the world-era figures land too.
+    static LINES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let line = LINES.fetch_add(1, Ordering::Relaxed);
+    if line % 6 == 0 {
+        for text in crate::resource::formats_report() {
+            tracing::info!("{text}");
+        }
+        crate::inplace::say_doors();
+    }
 }
 
 /// Whether the card's memory is looked at between the memory lines
@@ -599,6 +620,53 @@ fn worked() -> u64 {
 
 /// The thread that holds the submission lock stood waiting for the card
 /// from `since` until now ([`CARD_CLOCK_US`]).
+
+/// Waits for `event`, but not forever: `VICTORY_WAIT_LIMIT_MS` (default 20000)
+/// and then it answers false.
+///
+/// Why: every wait on a submission's completion here used `INFINITE`. When the
+/// card never reaches the fence - a submission that fails, a device removed
+/// without the event ever being set - the presenting thread waits for ever:
+/// Windows shows the window as "not responding", the loader threads keep
+/// allocating, and 20-30 s later the title's own timeout kills the process.
+/// Measured 2026-12-02 (`guard-181858`): 20 of 20 samples of the presenting
+/// thread were in `NtWaitForSingleObject`, three heartbeats running, and every
+/// one of them at `INFINITE`. A bounded wait turns that into a report naming
+/// the place, instead of a hang nobody can attribute.
+fn wait_bounded(event: windows::Win32::Foundation::HANDLE, what: &'static str) -> bool {
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let millis = *LIMIT.get_or_init(|| {
+        std::env::var("VICTORY_WAIT_LIMIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|ms| *ms > 0)
+            .unwrap_or(20_000)
+    });
+    let started = std::time::Instant::now();
+    // SAFETY: an event the caller owns; a plain wait.
+    let answered = unsafe { WaitForSingleObject(event, millis) };
+    if answered == WAIT_OBJECT_0 {
+        return true;
+    }
+    if answered == WAIT_TIMEOUT {
+        // Counted, and said every time: this is the hang, and the line names
+        // where it happened.
+        static TIMED_OUT: AtomicU64 = AtomicU64::new(0);
+        let n = TIMED_OUT.fetch_add(1, Relaxed) + 1;
+        tracing::error!(
+            what,
+            millis,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            times = n,
+            "a wait for a submission never ended: the card did not reach its fence"
+        );
+    }
+    false
+}
+
 fn stood(since: std::time::Instant) {
     card_clock_us(2, since.elapsed().as_micros() as u64);
 }
@@ -636,7 +704,7 @@ fn card_clock_watch(clock: &'static CardClock) {
         // SAFETY: the clock's fence and this thread's event.
         unsafe {
             if clock.fence.SetEventOnCompletion(target, event).is_ok() {
-                WaitForSingleObject(event, INFINITE);
+                if !wait_bounded(event, "submission") { fail(format_args!("a submission never completed")); }
             }
         }
         seen = target;
@@ -672,7 +740,86 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 4] = [
 /// (staging, list scratch), shared with the processor (host copies of title
 /// memory) and the graphics card's own (indirect arguments, twins' copies).
 /// For the memory line: against what is alive, they show what was let go.
+/// Shared buffers made: (count, bytes). See the log in `shared_buffer`.
+static SHARED_MADE: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64) =
+    (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
+
 pub(crate) static MADE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// Upload buffers kept for the next list instead of being made again
+/// (count, bytes) and how many of those were handed out again (count, bytes).
+pub(crate) static POOLED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Sizes an upload buffer is rounded up to before it is pooled: a power of
+/// two, so a list that asks 3 KiB and the next that asks 4 KiB share one.
+///
+/// The note beside `MADE` has the measurement that asks for this: **42,607
+/// upload buffers, 77.9 GB, in five minutes of run 60** - one buffer per
+/// copy, thrown away when the list that held it went, then made again for
+/// the next copy. The memory map of run 20261130-150212 counts the same
+/// thing from the other side: the write-combined class, which is what the
+/// driver backs these with, grows from 1,007 MB committed to 6,060 MB over
+/// one load.
+fn pooled_size(size: u64) -> u64 {
+    size.max(256).next_power_of_two()
+}
+
+/// The upload buffers waiting to be handed out again, by `pooled_size`.
+static UPLOAD_POOL: std::sync::Mutex<Vec<(u64, Vec<windows::Win32::Graphics::Direct3D12::ID3D12Resource>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// How many pooled buffers to keep, and their bytes: past this the oldest go
+/// back to the driver rather than being held. Small: the point is to cover a
+/// list that asks for the same few sizes over and over, not to be a cache.
+fn pool_kept() -> (usize, u64) {
+    static KEPT: std::sync::OnceLock<(usize, u64)> = std::sync::OnceLock::new();
+    *KEPT.get_or_init(|| {
+        let count = std::env::var("VICTORY_UPLOAD_POOL_COUNT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(64usize);
+        let mb = std::env::var("VICTORY_UPLOAD_POOL_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(256);
+        (count, mb << 20)
+    })
+}
+
+/// A buffer from the pool of `size`, if one is waiting.
+fn take_pooled(size: u64) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+    let mut pool = UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = pool.iter_mut().find(|(s, _)| *s == size)?;
+    let buffer = slot.1.pop()?;
+    Some(buffer)
+}
+
+/// `buffer` goes back for the next list that asks for `size`: kept while the
+/// pool is under both limits, dropped otherwise.
+fn give_pooled(size: u64, buffer: windows::Win32::Graphics::Direct3D12::ID3D12Resource) {
+    let (max_count, max_bytes) = pool_kept();
+    let mut pool = UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let keeping = pool.iter().map(|(_, v)| v.len()).sum::<usize>();
+    let bytes = pool.iter().map(|(s, v)| *s * v.len() as u64).sum::<u64>();
+    if keeping >= max_count || bytes + size > max_bytes {
+        return;
+    }
+    match pool.iter_mut().find(|(s, _)| *s == size) {
+        Some(slot) => slot.1.push(buffer),
+        None => pool.push((size, vec![buffer])),
+    }
+    POOLED[0].fetch_add(1, Ordering::Relaxed);
+    POOLED[1].fetch_add(size, Ordering::Relaxed);
+}
+
+/// What the pool holds and how much of it has been handed out again, for the
+/// memory line.
+pub(crate) fn pool_report() -> (u64, u64, u64, u64) {
+    let pool = UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let count = pool.iter().map(|(_, v)| v.len() as u64).sum();
+    let bytes = pool.iter().map(|(s, v)| *s * v.len() as u64).sum();
+    (count, bytes, POOLED[2].load(Ordering::Relaxed), POOLED[3].load(Ordering::Relaxed))
+}
 
 /// What of that is alive now, for the memory line (`MADE` counts what was
 /// ever made: 42,607 upload buffers, 77.9 GB, in five minutes of run 60,
@@ -718,6 +865,202 @@ static ON_FAILURE: OnceLock<fn(&str) -> !> = OnceLock::new();
 /// Sets what a host GPU failure does (the runtime's crash report).
 pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
+}
+
+/// `VICTORY_HEARTBEAT=1`: a thread of its own that says, every five seconds,
+/// whether the title's frames are still advancing and what the host is
+/// waiting for while they are not.
+///
+/// A run died with 31 silent seconds before the fault: the last frame line
+/// at 09:22:38, the fault at 09:23:09, and the title's own wait loop times
+/// out at 30 s (`+0x2215b01` sleeps a second, `+0x2215bfd` holds 30, then
+/// `+0x2215c27` calls a global function pointer that is NULL and faults on
+/// purpose). Every other reporting path is driven by the frame loop, so it
+/// says nothing while the loop is stuck - which is exactly the interval
+/// worth reading. This thread reads only atomics, so it speaks even when
+/// every lock is held.
+    /// The most system memory this layer's host copies of textures may hold
+/// (`VICTORY_HOST_TEXTURES_MB`); 0 when unset: no limit.
+pub(crate) fn textures_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_HOST_TEXTURES_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            << 20
+    })
+}
+
+/// Whether one more host copy of `bytes` may be made, and its bytes counted
+/// if so. Refusals are counted and said, so a capped run reports what it cost.
+pub(crate) fn textures_room(bytes: u64) -> bool {
+    let most = textures_most();
+    if most == 0 {
+        return true;
+    }
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static REFUSED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+    // Claimed before the copy is made: the counter must not go over because two
+    // threads each saw room for the same bytes.
+    let mut now = TAKEN.load(Ordering::Relaxed);
+    loop {
+        if now + bytes > most {
+            let n = REFUSED[0].fetch_add(1, Ordering::Relaxed) + 1;
+            REFUSED[1].fetch_add(bytes, Ordering::Relaxed);
+            if n == 1 || n.is_multiple_of(500) {
+                tracing::info!(
+                    bytes,
+                    most,
+                    held = now,
+                    refused = n,
+                    "host textures over VICTORY_HOST_TEXTURES_MB: this one gets no copy"
+                );
+            }
+            return false;
+        }
+        match TAKEN.compare_exchange_weak(now, now + bytes, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(seen) => now = seen,
+        }
+    }
+}
+
+/// What each thread of the process was last asking the layer for, registered
+/// by whoever owns the call log (the loader does) and printed by the heartbeat
+/// when frames stop.
+///
+/// Why: the crash report carries it, but with the call log on the run is slow
+/// enough that the watchdog kills it before it crashes, so the report never
+/// happens (measured 2026-12-02: two runs, private 17.8-18.2 GB, killed by the
+/// free-physical floor, no crash at all). Sampling at the stall instead of at
+/// the death is the only way to see it.
+static CALL_DUMP: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock::new();
+
+/// Registers the function that says what each thread was last calling.
+pub fn set_call_dump(f: fn() -> Vec<String>) {
+    let _ = CALL_DUMP.set(f);
+}
+
+pub fn use_heartbeat() {    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !std::env::var_os("VICTORY_HEARTBEAT").is_some_and(|v| v == "1") {
+        return;
+    }
+    ONCE.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("victory-heartbeat".into())
+            .spawn(|| {
+                crate::threadname::name_current("victory-heartbeat");
+                let mut last = crate::frame::current();
+                let mut stuck_samples = 0u32;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let frame = crate::frame::current();
+                    let moved = frame.wrapping_sub(last);
+                    last = frame;
+                    tracing::info!(
+                        frame,
+                        frames_in_5s = moved,
+                        stuck = moved == 0,
+                        in_flight = submissions_in_flight(),
+                        making = crate::pipeline::making(),
+                        where_ = crate::watch::presenter_crumb(),
+                        "heartbeat: frames moved or not, and what is outstanding"
+                    );
+                    // Two samples with no frame: say what every thread was
+                    // last calling, so a stall that never reaches a crash
+                    // report still names its cause.
+                    // Where the presenting thread actually is: RIP, and the
+                    // return addresses nearest its stack pointer. This is the
+                    // one thing the logs cannot say, because the thread makes
+                    // no call into this layer while it is stuck.
+                    if moved == 0
+                        && let Some((rip, rsp, args)) = crate::stuck::sample(crate::watch::presenter_thread())
+                    {
+                        let mut back: Vec<String> = Vec::new();
+                        for k in 0..8usize {
+                            // SAFETY: a stack address of another thread in this
+                            // process, read only; a fault here is caught by our
+                            // own handler and the run dies with a report.
+                            let word = unsafe { std::ptr::read_volatile((rsp as usize + k * 8) as *const u64) };
+                            if word > 0x1000 {
+                                back.push(format!("{word:#x}"));
+                            }
+                        }
+                        let where_ = crate::stuck::image_of(rip)
+                            .map(|(base, offset)| format!("{base:#x}+{offset:#x}"))
+                            .unwrap_or_else(|| "not in an image".to_owned());
+                        let named = crate::stuck::symbol_of(rip).unwrap_or_else(|| "?".to_owned());
+                        let back_named: Vec<String> = back
+                            .iter()
+                            .filter_map(|b| {
+                                let v = u64::from_str_radix(b.trim_start_matches("0x"), 16).ok()?;
+                                crate::stuck::image_of(v).map(|(base, offset)| format!("{base:#x}+{offset:#x}"))
+                            })
+                            .collect();
+                        // RCX/R8 of a syscall stub: the handle waited on, and
+                        // the timeout pointer (0 = an infinite wait).
+                        let waited = crate::stuck::handle_kind(args[0]);
+                        tracing::info!(
+                            rip = format_args!("{rip:#x}"),
+                            at = %where_,
+                            function = %named,
+                            handle = format_args!("{:#x}", args[0]),
+                            kind = waited.as_deref().unwrap_or("-"),
+                            forever = args[2] == 0,
+                            rsp = format_args!("{rsp:#x}"),
+                            back = back_named.join(" "),
+                            "the presenting thread is at"
+                        );
+                    }
+                    // A burst of samples while stuck: where the presenting
+                    // thread spends its time, not just where it happened to be
+                    // at one instant. A thread blocked on a lock shows up as
+                    // hundreds of samples in the same two or three functions.
+                    if moved == 0 {
+                        let thread = crate::watch::presenter_thread();
+                        let mut tally: Vec<(String, u32)> = Vec::new();
+                        for _ in 0..20 {
+                            if let Some((rip, _, _)) = crate::stuck::sample(thread) {
+                                let name = crate::stuck::symbol_of(rip)
+                                    .unwrap_or_else(|| format!("{rip:#x}"));
+                                let name = name.split('+').next().unwrap_or("?").to_owned();
+                                match tally.iter_mut().find(|(n, _)| *n == name) {
+                                    Some(slot) => slot.1 += 1,
+                                    None => tally.push((name, 1)),
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        tally.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                        let top: Vec<String> =
+                            tally.iter().take(6).map(|(n, c)| format!("{n} x{c}")).collect();
+                        if !top.is_empty() {
+                            tracing::info!("stuck samples (20 in 200 ms): {}", top.join(" | "));
+                        }
+                        // And every other thread: the one inside a function
+                        // rather than in a wait is the one holding the lock the
+                        // presenting thread is blocked on.
+                        let others: Vec<String> = crate::stuck::all_threads()
+                            .into_iter()
+                            .map(|(id, what)| format!("{id}:{what}"))
+                            .collect();
+                        tracing::info!("threads at the stall: {}", others.join(" | "));
+                    }
+                    if moved == 0 && stuck_samples >= 1
+                        && let Some(dump) = CALL_DUMP.get()
+                    {
+                        for line in dump() {
+                            tracing::info!("at the stall: {line}");
+                        }
+                    }
+                    stuck_samples = if moved == 0 { stuck_samples + 1 } else { 0 };
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "no heartbeat thread");
+        }
+    });
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
@@ -862,15 +1205,34 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host wave lanes");
             victory_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+// What the memory plan may use (`notes/memory-theory.md`): the tiled
+        // tier, the address bits, UMA and coherence, the upload heap, and
+        // the optional features the later stages depend on.
+        crate::caps::probe(&device);
         // Whether the card's own memory can be mapped by the CPU ("GPU
         // upload heaps": the card's memory through a resizable BAR). With
         // it a host copy the CPU fills and shaders read needs one buffer,
         // in the card's memory, and nothing sends it there.
         let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
-        let upload = device
+        /* `VICTORY_GPU_UPLOAD=0` turns these off even where the device offers
+         * them.
+         *
+         * vkd3d-proton reports GPUUploadHeapSupported, and the heap is a place
+         * this project writes into memory it also reads back through the kernel
+         * to prove the path works. Under vkd3d the title then died writing to
+         * address 0 (victory-image+0x23cf683, the 4 MiB window hash), which the
+         * same build under Microsoft's D3D12 does not do. The heaps are the one
+         * place here where a device capability is taken at its word, so they are
+         * the first thing to take out of play when the two runtimes differ. */
+        let offered = device
             .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut o16).cast(), size_of_val(&o16) as u32)
             .is_ok()
             && o16.GPUUploadHeapSupported.as_bool();
+        let wanted = std::env::var("VICTORY_GPU_UPLOAD").ok().is_none_or(|v| v.trim() != "0");
+        let upload = offered && wanted;
+        if offered && !wanted {
+            tracing::info!("GPU upload heaps are offered but turned off (VICTORY_GPU_UPLOAD=0)");
+        }
         GPU_UPLOAD.store(upload, Ordering::Relaxed);
         tracing::info!(
             supported = upload,
@@ -2373,6 +2735,20 @@ impl Drop for Deferred {
     fn drop(&mut self) {
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
+        // Back to the pool rather than to the driver: the next list asks for
+        // the same few sizes again, and making them again is what the
+        // write-combined class in run 20261130-150212 was showing (1,007 MB
+        // to 6,060 MB committed over one load).
+        for buffer in self.uploads.drain(..) {
+            // A resource still held elsewhere keeps working; the pool keeps a
+            // reference of its own, so give back the size it was pooled at.
+            let size = {
+                // SAFETY: a live resource; the description is a plain struct.
+                let desc = unsafe { buffer.GetDesc() };
+                pooled_size(desc.Width)
+            };
+            give_pooled(size, buffer);
+        }
     }
 }
 
@@ -3765,7 +4141,7 @@ fn late_helper() {
         // SAFETY: our fence and event.
         unsafe {
             if host.fence.SetEventOnCompletion(target, event).is_ok() {
-                WaitForSingleObject(event, INFINITE);
+                if !wait_bounded(event, "submission") { fail(format_args!("a submission never completed")); }
             }
         }
         {
@@ -3789,6 +4165,7 @@ fn late_threads() {
     static HELPER: std::sync::Once = std::sync::Once::new();
     HELPER.call_once(|| {
         if let Err(e) = std::thread::Builder::new().name("victory-late-wait".into()).spawn(late_helper) {
+                    crate::threadname::name_current("victory-late-wait");
             tracing::warn!(error = %e, "no thread to settle submissions sent ahead: they are settled by the calls that follow");
         }
         tracing::info!(
@@ -3799,6 +4176,7 @@ fn late_threads() {
         if relay() {
             // Without it nothing would ever land.
             if let Err(e) = std::thread::Builder::new().name("victory-relay".into()).spawn(relay_worker) {
+                    crate::threadname::name_current("victory-relay");
                 fail(format_args!("no thread to land submissions sent ahead (VICTORY_RELAY=1): {e}"));
             }
             tracing::info!(
@@ -3905,7 +4283,7 @@ fn relay_worker() {
                 // SAFETY: the host's fence and this thread's event.
                 let waited = unsafe {
                     host.fence.SetEventOnCompletion(target, event).map(|()| {
-                        WaitForSingleObject(event, INFINITE);
+                        if !wait_bounded(event, "submission") { fail(format_args!("a submission never completed")); }
                     })
                 };
                 if waited.is_err() {
@@ -4463,6 +4841,7 @@ impl Host {
             .as_ref()?;
         WATCH.call_once(|| {
             if let Err(e) = std::thread::Builder::new().name("victory-card-clock".into()).spawn(move || card_clock_watch(clock)) {
+                    crate::threadname::name_current("victory-card-clock");
                 tracing::warn!(error = %e, "no thread for the card's clock: the frame line's idle times stay 0");
             }
         });
@@ -5225,7 +5604,7 @@ impl Host {
                 self.card_sent();
                 self.queue.Signal(&fence, sent)?;
                 fence.SetEventOnCompletion(sent, event)?;
-                WaitForSingleObject(event, INFINITE);
+                if !wait_bounded(event, "submission") { fail(format_args!("a submission never completed")); }
                 Ok(after)
             })()
         };
@@ -5630,7 +6009,7 @@ impl Host {
                     self.queue.Signal(&self.fence, *submitted)?;
                     self.fence.SetEventOnCompletion(*submitted, self.event)?;
                     let was_working = working(false);
-                    WaitForSingleObject(self.event, INFINITE);
+                    if !wait_bounded(self.event, "submission") { fail(format_args!("a submission never completed")); }
                     stood(waiting);
                     working(was_working);
                     Ok(())
@@ -5866,7 +6245,7 @@ impl Host {
                     match self.fence.SetEventOnCompletion(*submitted, self.event) {
                         Ok(()) => {
                             working(false);
-                            WaitForSingleObject(self.event, INFINITE);
+                            if !wait_bounded(self.event, "submission") { fail(format_args!("a submission never completed")); }
                             stood(waiting);
                             working(true);
                         }
@@ -6159,7 +6538,7 @@ impl Host {
                 match waited {
                     Ok(()) => {
                         working(false);
-                        WaitForSingleObject(self.event, INFINITE);
+                        if !wait_bounded(self.event, "submission") { fail(format_args!("a submission never completed")); }
                         stood(started);
                         working(true);
                     }
@@ -8436,6 +8815,19 @@ impl Host {
     }
 
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        // A buffer of the same rounded size that an earlier list gave back:
+        // its contents are stale, which is what a fresh one's are too.
+        if let Some(buffer) = take_pooled(pooled_size(size)) {
+            POOLED[2].fetch_add(1, Ordering::Relaxed);
+            POOLED[3].fetch_add(pooled_size(size), Ordering::Relaxed);
+            // SAFETY: a live buffer, mapped for the life of the resource.
+            let mut data = std::ptr::null_mut();
+            let mapped = unsafe { buffer.Map(0, None, Some(&mut data)) };
+            if mapped.is_err() {
+                return None;
+            }
+            return Some((buffer, data.cast()));
+        }
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -8776,6 +9168,20 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             {
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
+                // The structures this frame: a builder that is on but did
+                // not submit leaves the title's passes walking a structure
+                // from an earlier frame, or none. A run that dies in the
+                // world has to show this or not, per frame.
+                if crate::pipeline::builder_gap() {
+                    let first = crate::pipeline::note_builder_gap_once();
+                    if first || frames >= 1.0 {
+                        tracing::warn!(
+                            frame = crate::frame::current(),
+                            ever_ran = crate::pipeline::builder_ever_ran(),
+                            "the ray-tracing structure builder is on and did not submit this frame: the title's passes walk what an earlier frame left"
+                        );
+                    }
+                }
                 for (why, n) in drops.iter().take(40) {
                     tracing::info!(
                         "dropped {:.1}/frame without a host pipeline: {why}",
@@ -8833,6 +9239,9 @@ impl Host {
     }
 
     fn present_now(&self, texture: &ID3D12Resource, state: u32, frame: u64) -> Option<bool> {
+        // SAFETY: a plain query.
+        crate::watch::presenter(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
+        crate::watch::crumb(1);
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let Some(format) = swap_format(desc.Format) else {
@@ -8924,6 +9333,18 @@ impl Host {
             let capture = crate::capture::wanted(frame)
                 .then(|| crate::capture::read_back(&self.device, list, texture))
                 .flatten();
+            /* The other half of the picture: what the swap chain actually holds.
+             *
+             * The capture above reads the title's own texture, and it shows a
+             * correct world (frame-1901 of the vkd3d run) with a black frame now
+             * and then. What reaches the window is this copy's destination, and
+             * the two can differ — a wrong state, a wrong index, a copy that did
+             * not land. Saved as `back-<n>.png` beside the others so the two can
+             * be compared shot for shot. */
+            #[cfg(feature = "diagnostics")]
+            let back_capture = (crate::capture::wanted(frame) && crate::capture::back_wanted())
+                .then(|| crate::capture::read_back(&self.device, list, &back))
+                .flatten();
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             #[cfg(not(feature = "diagnostics"))]
@@ -8948,10 +9369,19 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
+            /* The swap chain's own contents, saved as `back-<n>.png` so the copy
+             * into it can be checked against the texture it came from. */
+            #[cfg(feature = "diagnostics")]
+            if let Some((buffer, footprint)) = back_capture {
+                crate::capture::save_read_back_named(frame, "back", &buffer, &footprint);
+            }
             // What Present answers was thrown away: a removal it is the
             // first to report then looked as if the next call found it.
             // Said once (a status that is no error, as "occluded", is not).
-            let shown = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            let shown = {
+                crate::watch::crumb(4);
+                p.swap_chain.Present(0, DXGI_PRESENT(0))
+            };
             if shown.is_err() {
                 static ONCE: std::sync::Once = std::sync::Once::new();
                 ONCE.call_once(|| {
@@ -9166,7 +9596,6 @@ impl Host {
         );
     }
 
-    /// Whether the device has GPU upload heaps ([`GPU_UPLOAD`]).
     pub(crate) fn gpu_upload(&self) -> bool {
         GPU_UPLOAD.load(Ordering::Relaxed)
     }
@@ -9257,9 +9686,30 @@ impl Host {
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // `WRITE_BACK` maps to Vulkan `HOST_VISIBLE | HOST_CACHED`, and on this
+        // machine that is memory type 3, which answers `vkAllocateMemory` with
+        // `VK_ERROR_OUT_OF_DEVICE_MEMORY` (-2) once the run is under pressure -
+        // 425 times in `run-20261201-122504`, at 128 KiB and up, while Vulkan's
+        // own heap 1 still reported 7.7 GB free. Every scratch buffer in the
+        // layer goes through here, so the title ends up with no upload memory
+        // and dies.
+        //
+        // `WRITE_COMBINE` maps to `HOST_VISIBLE | HOST_COHERENT` - memory type 2,
+        // a different type of the SAME heap - and is the property the hardware
+        // documents for "the CPU writes, the GPU reads", which is what these
+        // buffers are for. The cost is an uncached CPU write; the buffers are
+        // small (4 MiB) and written once.
+        //
+        // `VICTORY_SHARED_BUFFER_CACHED=1` keeps the old property, so the two can
+        // be compared in one run.
+        let cached = std::env::var_os("VICTORY_SHARED_BUFFER_CACHED").is_some_and(|v| v == "1");
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            CPUPageProperty: if cached {
+                D3D12_CPU_PAGE_PROPERTY_WRITE_BACK
+            } else {
+                D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE
+            },
             MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
             ..Default::default()
         };
@@ -9296,7 +9746,25 @@ impl Host {
                 })
         };
         match made {
-            Ok(()) => Some((buffer?, data.cast())),
+            Ok(()) => {
+                // The address and size of every shared buffer, so the
+                // write-combined blocks `copystat` lists can be matched against
+                // them. Measured 2026-12-01: 8,542 MB of write-combined with
+                // only 3,894 MB of host textures and card buffers to explain it,
+                // and `shared_buffer`'s own counter said 0 - a contradiction
+                // that guessing had already got wrong twice.
+                SHARED_MADE.0.fetch_add(1, Ordering::Relaxed);
+                SHARED_MADE.1.fetch_add(size, Ordering::Relaxed);
+                if SHARED_MADE.0.load(Ordering::Relaxed) <= 24 {
+                    tracing::info!(
+                        shared_made = SHARED_MADE.0.load(Ordering::Relaxed),
+                        size,
+                        at = format_args!("{:#x}", data as usize),
+                        "a shared buffer, made"
+                    );
+                }
+                Some((buffer?, data.cast()))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, size, "no shared buffer");
                 None

@@ -356,7 +356,10 @@ impl Second {
         self.down.clocked("down");
         self.up.clocked("up");
         let (tx, rx) = channel();
-        match std::thread::Builder::new().name("victory-queue2-holds".into()).spawn(move || self.watch_holds(&rx)) {
+        match std::thread::Builder::new().name("victory-queue2-holds".into()).spawn(move || {
+            crate::threadname::name_current("victory-queue2-holds");
+            self.watch_holds(&rx)
+        }) {
             Ok(_) => lock(&self.holds).1 = Some(tx),
             Err(e) => tracing::warn!(error = %e, "no thread to time the direct queue's waits for the copy queue: they stay 0"),
         }

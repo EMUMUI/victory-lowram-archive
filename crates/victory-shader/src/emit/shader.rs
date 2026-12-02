@@ -733,6 +733,13 @@ impl Shader {
             }
         }
         if let Some(n) = self.wave_size {
+            // Tag 11: the wave size. **One value, a fixed size.** Writing a
+            // range (`[32, n]`) to make a 32-lane host take a
+            // 64-lane program is refused by the DXIL validator itself, so
+            // the only way past that host's check (`d3d12_device_validate_
+            // shader_meta`, `Required WaveSize range [64, 64], but supported
+            // range is [32, 32]`) is on the host side: vkd3d's
+            // `debug_wave64_simulation`, which emulates 64-lane waves.
             props.push(i32c(&mut self, 11));
             let n = Some(i32c(&mut self, n));
             props.push(self.m.md_node(vec![n]));

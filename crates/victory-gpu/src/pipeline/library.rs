@@ -451,8 +451,24 @@ fn library() -> Option<&'static Library> {
                 tracing::info!("RenderDoc is loaded: the host pipeline library is neither read nor saved in this run");
                 return None;
             }
-            let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
+            let device = match crate::host::host() {
+                Some(h) => h.device.cast::<ID3D12Device1>().ok(),
+                None => None,
+            };
+            if device.is_none() {
+                tracing::warn!(
+                    host = crate::host::host().is_some(),
+                    "the device does not answer ID3D12Device1: the host pipeline library is not kept"
+                );
+                return None;
+            }
+            let device = device?;
             let blob = DIR.get().map_or(Blob::None, |d| Blob::of(d));
+            tracing::info!(
+                dir = DIR.get().map(|d| d.display().to_string()).unwrap_or_default(),
+                has_blob = !matches!(blob, Blob::None),
+                "opening the host pipeline library"
+            );
             let library = open(&device, blob);
             if library.is_none() {
                 tracing::warn!("no host pipeline library: pipelines are not kept");
@@ -511,7 +527,13 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
             tracing::warn!(error = %e, "the rejected host pipeline library could not be kept under its other name");
         }
     }
-    let library = make(&[]).ok()?;
+    let library = match make(&[]) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(error = %e, "the host refused to make an empty pipeline library");
+            return None;
+        }
+    };
     Some(Library {
         library,
         _blob: Blob::None,
@@ -556,6 +578,15 @@ pub(crate) fn pipeline(
     let refused = match loaded {
         Ok(pso) => {
             LOADED.fetch_add(1, Ordering::Relaxed);
+            // `VICTORY_LIBRARY_WHY=1`: what each load cost, straight to the
+            // log. The trail keeps the same line but only says it at a loss,
+            // so a clean run says nothing and 2,300 loads a start are
+            // invisible - and whether they are slow (the driver serialising
+            // them) or cheap is the question a start's waiting turns on.
+            if std::env::var_os("VICTORY_LIBRARY_WHY").is_some_and(|v| v == "1") {
+                let label = LABEL.with(|l| l.borrow().clone());
+                tracing::info!(us = began.elapsed().as_micros() as u64, name, label, "pipeline library: load");
+            }
             crate::host::trail(|| {
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)

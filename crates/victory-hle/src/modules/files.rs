@@ -531,10 +531,32 @@ pub extern "system" fn ReadFile(
     read: *mut u32,
     overlapped: *mut c_void,
 ) -> i32 {
+    victory_gpu::crumb(21);
+    let started = std::time::Instant::now();
     victory_gpu::kernel_will_write(buffer as usize, len as usize);
-    host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
+    victory_gpu::crumb(22);
+    let guarded = started.elapsed();
+    victory_gpu::crumb(23);
+    let ok = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
         file, buffer, len, read, overlapped,
-    )
+    );
+    // A read that took long: how much of it was the copy the guard needs, and
+    // how much the kernel. The frame thread stops at the world load with this
+    // function in its last calls (2026-12-02), and the guard walk is ours.
+    let took = started.elapsed();
+    if took.as_millis() >= 100 {
+        let mut at = [0usize; 1];
+        let named = unsafe { host!("kernel32.dll", "GetFileInformationByHandleEx": extern "system" fn(*mut c_void, i32, *mut c_void, u32) -> i32)(file, 0, std::ptr::null_mut(), 0) };
+        let _ = (named, &mut at);
+        tracing::warn!(
+            len,
+            ms = took.as_millis() as u64,
+            guard_ms = guarded.as_millis() as u64,
+            thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
+            "ReadFile took long: the guard walk and the kernel read, apart"
+        );
+    }
+    ok
 }
 
 /// The host CRT reads large requests straight into the caller's buffer

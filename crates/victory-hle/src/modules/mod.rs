@@ -36,6 +36,8 @@ pub mod xgamesave;
 pub mod xgameui;
 #[cfg(windows)]
 pub mod xmem;
+#[cfg(windows)]
+pub mod map_rate;
 pub mod xnetworking;
 pub mod xpackage;
 pub mod xstore;

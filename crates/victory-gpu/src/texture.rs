@@ -417,6 +417,31 @@ fn no_wait() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_PLACE_KEEP_ACCOUNTING=1`: a texture placed over its own memory
+/// still records a step in its lists, so the upload path keeps the work it had
+/// even though there is nothing to detile or copy for it.
+///
+/// Why: placing every texture that could be placed stopped the title dead -
+/// seven caps, one variable, same guard, `frames_in_5s` held 148-150 with
+/// `PLACE_MB=0` and fell to 2-15 with any cap at all, whether 32 MB or 512
+/// (`notes/ROADMAP-MEMORY.md`, "placed 的可用量为 0"). The mechanism is sound
+/// (7,271 placed, `frame-1024/2048.png` with every detail right), so what
+/// breaks is the timing: the title's press-any-key wait is served by the
+/// upload path, its responses fell from 8,649 textures (2,523 MB) to 475
+/// (100 MB) when placed textures stopped going through it, and its own 30 s
+/// wait then calls the deliberate fault at `+0x2215c35`.
+///
+/// The queue is not empty without this (a placed run still showed 1,266
+/// stanging buffers alive), so the failure is "the path has much less to do",
+/// not "nothing at all" - which is why this adds steps rather than pretending
+/// to do the copying.
+///
+/// Off by default: a run without it behaves exactly as before.
+fn keep_placed_in_the_queue() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACE_KEEP_ACCOUNTING").is_some_and(|v| v == "1"))
+}
+
 /// Since the last frame-rate line, with [`no_wait`]: refreshes that read
 /// through the kernel because title memory was being remapped, and those
 /// left for the next refresh because a page was not there.
@@ -693,6 +718,26 @@ pub(crate) fn upload(list: &HostList, resource: This, texture: &ID3D12Resource) 
     // shortcut: a texture the host copied into keeps the host's contents
     // even if the title later writes its memory too.
     if host_written || !list.first_use(resource as usize) {
+        return;
+    }
+    // A placed texture has no staging buffer to fill - its bytes are the
+    // title's, read where they lie - so there is nothing here to detile or to
+    // copy. It still records a step, because the upload path is what the title
+    // waits on: placing every texture that could be placed left that path with
+    // its press-any-key responses down from 8,649 textures (2,523 MB) to 475
+    // (100 MB), and the title's own 30 s wait then ran out and called the
+    // deliberate fault at `+0x2215c35` (`notes/PLAN-PLACE-ACCOUNTING.md`).
+    //
+    // Nothing is allocated here: the step is a closure that does nothing, so
+    // the queue keeps the rhythm it had without a byte of staging memory.
+    // `VICTORY_PLACE_KEEP_ACCOUNTING=1`; off by default, so a run without it
+    // behaves exactly as before.
+    if keep_placed_in_the_queue() && crate::resource::placed_over_memory(resource) {
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::TexSkipped, 1);
+        static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        list.defer_host(|| {});
         return;
     }
     let Some(staging) = staging(resource, texture) else {
@@ -1010,8 +1055,10 @@ impl Staging {
     /// since the last time (and is mapped at all).
     pub(crate) fn refresh(&self) {
         use std::sync::atomic::Ordering::Relaxed;
+        crate::watch::crumb(13);
         let started = std::time::Instant::now();
         let read = self.refresh_now();
+        crate::watch::crumb(18);
         let preparing = &crate::host::PREPARING;
         preparing[2].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
         preparing[3].fetch_add(read as u64, Relaxed);

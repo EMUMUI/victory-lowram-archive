@@ -125,16 +125,108 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
+        // Waiting is a stall: this thread submits nothing while it waits,
+        // so the card has nothing to run. That is only worth paying when
+        // the card has nothing to run anyway - when no submission of ours
+        // is still in flight. With the card busy (the usual case under
+        // `VICTORY_LATE_WAIT=1`, which keeps submissions pipelined) the
+        // draw is dropped as an untranslated one is and the rest of the
+        // frame is recorded, so the card keeps being fed.
+        //
+        // `VICTORY_PIPELINE_WAIT_IDLE=0` waits as before (every frame, up
+        // to the whole budget), for an A/B.
+        if wait_when_idle_only() && crate::host::submissions_in_flight() > 0 {
+            return None;
+        }
         wait(p, crate::frame::current());
     }
     p.made.get()?.as_ref()
 }
 
+/// Whether the per-frame wait is spent only while the card has nothing in
+/// flight (`VICTORY_PIPELINE_WAIT_IDLE`; on unless `0`).
+fn wait_when_idle_only() -> bool {
+    static IDLE: OnceLock<bool> = OnceLock::new();
+    *IDLE.get_or_init(|| {
+        let idle = std::env::var_os("VICTORY_PIPELINE_WAIT_IDLE").is_none_or(|v| v != "0");
+        tracing::info!(idle_only = idle, "host pipeline wait spends the frame budget only while the card is idle");
+        idle
+    })
+}
+
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
+///
+/// Compiled here only when no worker can be relied on to do it
+/// (`workers()` false, or `VICTORY_PIPELINE_INLINE=1`). Otherwise this is a
+/// plain question: the pipeline is queued and this thread goes on.
+///
+/// It used to compile here whenever a worker had not finished, and the
+/// caller that matters is `builder_runs` (`pipeline.rs`), which asks this
+/// of all 53 of the builder's programs every frame. A single unanswered
+/// program then became 0.4-3.4 s of translating and compiling on the
+/// title's own recording thread - inside the frame, with nothing
+/// submitted - which is exactly the stall the frame line showed while the
+/// world loaded: the card idle 4-26% of the time, the CPU waiting for it,
+/// and host copies piling up because no frame retired. Measured
+/// 2026-11-29 (`guard-20261129-022704`): `making` 932 -> 2,324 across the
+/// loading frames and private bytes +6 GB in the one frame that broke.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
-    p.make();
-    p.made.get().is_some_and(|made| made.is_some())
+    if p.made.get().is_some() {
+        return p.made.get().is_some_and(|made| made.is_some());
+    }
+    if inline_compiling() || !workers() {
+        p.make();
+        return p.made.get().is_some_and(|made| made.is_some());
+    }
+    start(p, REQUESTED);
+    false
+}
+
+/// Whether a thread that finds a pipeline unanswered compiles it itself.
+///
+/// Off unless asked: `VICTORY_PIPELINE_INLINE=1`. It is what the old
+/// behaviour did always, kept as a switch so an A/B can put it back.
+fn inline_compiling() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_INLINE").is_some_and(|v| v == "1"))
+}
+
+/// How `now`'s answer splits: whether the pipeline has an answer at all,
+/// and whether that answer is one it has a host pipeline from.
+///
+/// [`now`] answers "no" to both a pipeline still being made and one that
+/// was made and failed, and callers that treat the two alike turn a
+/// feature off at the first frame - the ray-tracing structure builder does
+/// exactly that (`pipeline.rs` `builder_runs`), which is why its work is
+/// dropped for a whole run whenever a program of its has not finished
+/// compiling yet. This tells the two apart so a caller can wait for the
+/// first and give up only on the second.
+pub(crate) fn how(p: &Arc<Pending>) -> Progress {
+    if p.made.get().is_none() {
+        if inline_compiling() || !workers() {
+            p.make();
+        } else {
+            // Queued, not compiled here: the workers own that (see `now`).
+            start(p, REQUESTED);
+        }
+    }
+    match p.made.get() {
+        None => Progress::Making,
+        Some(None) => Progress::Failed,
+        Some(Some(_)) => Progress::Made,
+    }
+}
+
+/// What [`how`] found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Progress {
+    /// No answer yet: it is being compiled, or is queued to be.
+    Making,
+    /// An answer, and no host pipeline came of it.
+    Failed,
+    /// A host pipeline.
+    Made,
 }
 
 /// At the title's creation of a pipeline: starts it at once if an earlier
@@ -144,6 +236,12 @@ pub(crate) fn early(p: &Arc<Pending>) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
     }
+}
+
+/// At a pipeline being one of the structure builder's: ahead of the queue
+/// (see [`BUILDER`]).
+pub(crate) fn builder_first(p: &Arc<Pending>) {
+    start(p, BUILDER);
 }
 
 /// Whether the frame's budget is one for all threads together: a thread
@@ -186,6 +284,7 @@ fn wait(p: &Pending, frame: u64) {
     let started = Instant::now();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    crate::watch::crumb(20);
     while p.made.get().is_none() {
         let rest = left.saturating_sub(started.elapsed());
         if rest.is_zero() {
@@ -214,12 +313,37 @@ fn wait(p: &Pending, frame: u64) {
     );
 }
 
+/// The most unrequested pipelines the early queue may hold
+/// (`VICTORY_PIPELINE_EARLY_MAX`); 0 when unset, which keeps it unbounded as
+/// before. See [`Queue::push`] for why a bound is worth having.
+fn early_most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_PIPELINE_EARLY_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
 const NOT_QUEUED: u8 = 0;
 const EARLY: u8 = 1;
 const REQUESTED: u8 = 2;
-const MAKING: u8 = 3;
+/// The structure builder's own programs: ahead of everything else.
+///
+/// They are 53, and they hold back 562 draws a frame while any one of them
+/// is unanswered - the builder's stages run all or none (`pipeline.rs`
+/// `Builder`). Measured 2026-11-29 (`guard-20261129-032823`): with the
+/// builder's programs merely queued at `REQUESTED` behind 1,300 others, a
+/// run went the whole way with `ever_ran=false`, 562 stages dropped every
+/// frame, and the title - which had asked for the structures and got
+/// nothing - grew 5,713 MB in the frame it died in. Making these first
+/// costs the other pipelines a few positions and unblocks 562 draws.
+const BUILDER: u8 = 4;
+const MAKING: u8 = 5;
 
 struct Queue {
+    builder: VecDeque<Arc<Pending>>,
     early: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
 }
@@ -227,6 +351,7 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
+            builder: VecDeque::new(),
             early: VecDeque::new(),
             requested: VecDeque::new(),
         }
@@ -234,26 +359,63 @@ impl Queue {
 
     /// Queues an unrequested pipeline or promotes one queued at creation.
     /// Returns whether it is new to the queue, or `None` if nothing changed.
+    ///
+    /// `VICTORY_PIPELINE_EARLY_MAX`: the most *unrequested* pipelines the queue
+    /// will hold. Past it an early entry is left unqueued instead of piled on.
+    ///
+    /// Why: measured 2026-12-01, `making` (the queue's depth) sat at 1,500-2,300
+    /// for a whole run while 8 workers held 8 cores at 100% and the GPU idled
+    /// 22.6 of every 32 ms. The depth was not the frame's problem - frames held
+    /// 148-151 - but the work behind it was: 1,084 pipelines made in one run,
+    /// 922 of them distinct, because `VICTORY_LIBRARY_SKIP_COMPUTE` makes them
+    /// instead of loading them. An unbounded early queue means the workers never
+    /// run out of things to build, so they never stop competing for cores with
+    /// the title's own threads.
+    ///
+    /// Only `EARLY` is limited. A `REQUESTED` pipeline is one a draw or dispatch
+    /// is waiting for, and refusing it would stall the frame - the reason
+    /// `MAP_RATE` showed there is no safe place to refuse in this layer.
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
         if prev >= priority {
             return None;
         }
+        if priority < REQUESTED {
+            let most = early_most();
+            if most > 0 && self.early.len() >= most {
+                static OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = OVER.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n.is_multiple_of(2000) {
+                    tracing::info!(
+                        depth = self.early.len(),
+                        most,
+                        refused = n,
+                        "a pipeline left unqueued: the early queue is full (VICTORY_PIPELINE_EARLY_MAX)"
+                    );
+                }
+                return None;
+            }
+        }
         p.queue_state.store(priority, Ordering::Relaxed);
-        if priority == REQUESTED {
-            self.requested.push_back(p.clone());
-        } else {
-            self.early.push_back(p.clone());
+        match priority {
+            BUILDER => self.builder.push_back(p.clone()),
+            REQUESTED => self.requested.push_back(p.clone()),
+            _ => self.early.push_back(p.clone()),
         }
         Some(prev == NOT_QUEUED)
     }
 
     fn pop(&mut self) -> Option<Arc<Pending>> {
-        let p = self.requested.pop_front().or_else(|| {
-            // An early entry can have been promoted and claimed already.
-            std::iter::from_fn(|| self.early.pop_front())
-                .find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
-        })?;
+        let p = self
+            .builder
+            .pop_front()
+            .filter(|p| p.queue_state.load(Ordering::Relaxed) == BUILDER)
+            .or_else(|| self.requested.pop_front())
+            .or_else(|| {
+                // An early entry can have been promoted and claimed already.
+                std::iter::from_fn(|| self.early.pop_front())
+                    .find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
+            })?;
         p.queue_state.store(MAKING, Ordering::Relaxed);
         Some(p)
     }
@@ -293,21 +455,39 @@ fn next() -> Arc<Pending> {
     }
 }
 
-/// Starts the workers (half the logical processors, 2 to 8) on first use.
+/// Starts the workers (every logical processor, 2 to 16) on first use.
+///
+/// `VICTORY_PIPELINE_WORKERS=<n>` sets the count. Six cores twelve threads
+/// made six workers, and the title's own threads hold every processor
+/// while the world loads: 133 pipelines in three minutes with 2,371 asked
+/// for. The count is the ceiling, not a promise - a worker with nothing to
+/// do costs a parked thread.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
+        let workers = std::env::var("VICTORY_PIPELINE_WORKERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 16))
+            });
+        tracing::info!(workers, "host pipeline workers");
         for i in 0..workers {
             let spawned = std::thread::Builder::new()
                 .name(format!("victory-pipelines-{i}"))
-                .spawn(|| {
-                    // Below the title's own threads (loading, recording).
+                .spawn(move || {
+                    // Readable by the system, so a profiler can name this thread
+                    // instead of printing a raw id (scripts/watch_threads.py).
+                    crate::threadname::name_current_with("victory-pipelines", i);
+                    // The title's threads are at normal priority and hold
+                    // every processor while the world loads; below them the
+                    // workers starved (133 pipelines in three minutes).
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
                     }
                     loop {
                         next().make();
@@ -396,5 +576,30 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), None);
         assert!(Arc::ptr_eq(&queue.pop().unwrap(), &earlier));
         assert!(queue.pop().is_none());
+    }
+
+    /// The structure builder's programs leave the queue before everything
+    /// else, whatever order they were queued in: its stages run all or none,
+    /// and 562 draws a frame wait behind them.
+    #[test]
+    fn the_builders_programs_leave_the_queue_first() {
+        let early_one = Arc::new(Pending::new(Vec::new(), None));
+        let requested = Arc::new(Pending::new(Vec::new(), None));
+        let builder = Arc::new(Pending::new(Vec::new(), None));
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&early_one, EARLY), Some(true));
+        assert_eq!(queue.push(&requested, REQUESTED), Some(true));
+        assert_eq!(queue.push(&builder, BUILDER), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop().unwrap(), &builder), "the builder's first");
+        assert!(Arc::ptr_eq(&queue.pop().unwrap(), &requested));
+        assert!(Arc::ptr_eq(&queue.pop().unwrap(), &early_one));
+        assert!(queue.pop().is_none());
+        // Queued early and only later found to be the builder's: promoted,
+        // not queued twice, and still ahead.
+        let late = Arc::new(Pending::new(Vec::new(), None));
+        assert_eq!(queue.push(&late, EARLY), Some(true));
+        assert_eq!(queue.push(&late, BUILDER), Some(false));
+        assert!(Arc::ptr_eq(&queue.pop().unwrap(), &late));
+        assert_eq!(queue.push(&late, REQUESTED), None, "claiming it wins");
     }
 }

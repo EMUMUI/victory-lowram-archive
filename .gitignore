@@ -76,3 +76,11 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# --- added 2026-12-02: the low-memory archive ---
+# Run logs and frame captures: hundreds of MB, and the captures ARE the game's
+# own pictures - RULE #1 forbids committing those.
+/scripts/logs/
+/captures/
+/.dsh-tmp/
+*.cache

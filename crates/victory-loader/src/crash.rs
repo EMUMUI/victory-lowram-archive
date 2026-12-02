@@ -45,6 +45,59 @@ pub fn save_on_crash(ranges: Vec<(usize, usize, std::path::PathBuf)>) {
 /// The file crash reports are appended to, besides being printed.
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+/// Work that must reach the disk before the process dies, run once on the
+/// way out of a fatal exception.
+///
+/// The title keeps its compiled host pipelines in a file and saves it when
+/// it ends normally (`lifecycle.rs` `end`). A crash never gets there, so
+/// everything this run compiled was lost - and since a crash is most likely
+/// exactly while those pipelines are being built (the world-load burst),
+/// that is the run whose work mattered most. Measured 2026-11-29: a run
+/// died 62 s in with the library file's timestamp still from the previous
+/// run, so the next start recompiled the same ~1,450 pipelines and died
+/// again - a loop the title never left.
+static BEFORE_DEATH: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Runs `work` once, on the way out of a fatal exception, before the crash
+/// report is written. Called at most once; a second call is ignored. It must
+/// not fault: the process is already dying (`try_lock`, no allocation where
+/// it can be avoided).
+pub fn before_death(work: impl Fn() + Send + Sync + 'static) {
+    let _ = BEFORE_DEATH.set(Box::new(work));
+}
+
+/// Runs the registered [`before_death`] work, if any.
+fn keep_what_matters() {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Some(work) = BEFORE_DEATH.get() {
+            work();
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+/// One report at a time, and a number for each.
+///
+/// The faults that end a run arrive together: a dozen threads fault inside
+/// the same few milliseconds, and every one of them reports. Printed without
+/// this, their lines interleave and the reports cannot be told apart, which
+/// is what the log of a run that died in the world looked like - thirteen
+/// register dumps shuffled into each other, the first fault among them
+/// invisible. Held by `try_lock` only: a thread that faults while another is
+/// reporting still gets its own lines out, unnumbered, rather than hanging
+/// the process on a lock its reporter may never release.
+static REPORTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many full reports have been printed, so that the first fault of a
+/// burst (the one worth reading) is always among them.
+fn next_report_number() -> u64 {
+    REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
 pub fn log_crashes_to(file: std::path::PathBuf) {
@@ -386,6 +439,11 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+    // Only here: a first-chance exception may still be handled, and the
+    // title's own handlers do handle some of them. This one ends the
+    // process whatever else happens, so it is the last chance to keep what
+    // this run built.
+    keep_what_matters();
 }
 
 /// The bytes at `at` as hex, as many as the longest x86 instruction (15),
@@ -471,20 +529,17 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     } else {
         String::new()
     };
-    // Printed line by line (a fault while unwinding must not lose the
-    // lines before it), and kept for the file.
-    let mut text = String::new();
-    let mut line = |l: String| {
-        eprintln!("{l}");
-        text.push_str(&l);
-        text.push('\n');
-    };
-    line(format!(
+    // Every line is gathered first and printed in one go: a report is one
+    // block on the console, not a hundred lines other threads can print
+    // between. Which of a burst came first is the question these reports
+    // exist to answer, and it is only readable if they never interleave.
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
         "VIctory: {what} {:#010x} at {}{detail}",
         code as u32,
         locate(at)
     ));
-    line(format!(
+    lines.push(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
         context.Rbx,
@@ -495,7 +550,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.Rsp,
         context.Rbp
     ));
-    line(format!(
+    lines.push(format!(
         "  r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x}",
         context.R8,
         context.R9,
@@ -507,13 +562,40 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R15
     ));
     for (i, pc) in unwind(*context).into_iter().enumerate() {
-        line(format!("  #{i:<2} {}", locate(pc as usize)));
+        lines.push(format!("  #{i:<2} {}", locate(pc as usize)));
     }
-    if to_file {
-        let said = title_output();
-        eprint!("{said}");
-        text.push_str(&said);
-        append_to_log(&text);
+    // Everything else a crash usually needs, and which is gone the moment
+    // the process is: what each register points at, what the image is, which
+    // threads there were, and what the code around the fault does.
+    lines.extend(diagnostics(record, context));
+
+    // The burst shares one fate: whichever thread happened to fault first
+    // says what broke, the rest are consequences. The number and the thread
+    // id are what let a reader put thirteen blocks in order afterwards.
+    let number = next_report_number();
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let header = format!("#### report {number} thread {thread} at {millis} ms");
+    let mut text = String::with_capacity(64 * 1024);
+    text.push_str(&header);
+    text.push('\n');
+    for line in &lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    {
+        // Held only when free: the faulting thread must never wait here.
+        let held = REPORTING.try_lock();
+        eprint!("{text}");
+        if to_file {
+            let said = title_output();
+            eprint!("{said}");
+            text.push_str(&said);
+            append_to_log(&text);
+        }
+        drop(held);
     }
     #[cfg(feature = "diagnostics")]
     for (address, len, file) in SAVE.get().into_iter().flatten() {
@@ -525,6 +607,277 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             file.display()
         );
     }
+}
+
+/// Everything about a crash besides the registers and the stack, printed so
+/// that one report is enough to go on: what each register points at, the
+/// images loaded (so an offset can be resolved later), the threads (so the
+/// faulting one can be told from the rest), and the code around the fault.
+///
+/// Every read here may itself fault - the process is dying and its memory
+/// is not to be trusted - so each is bounded, guarded by `VirtualQuery`, and
+/// a failure just ends that line.
+fn diagnostics(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD, context: &CONTEXT) -> Vec<String> {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+        PAGE_WRITECOPY, VirtualQuery,
+    };
+    let mut out = Vec::new();
+    // How many bytes of each pointed-at structure to show: enough for a
+    // small struct's first fields, and for an array's first two entries.
+    const SHOW: usize = 96;
+
+    let readable = |at: usize, len: usize| -> bool {
+        if at < 0x1000 {
+            return false;
+        }
+        // SAFETY: a zeroed MEMORY_BASIC_INFORMATION is valid.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: reads the address space's bookkeeping, not `at` itself.
+        let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
+        if n == 0 || info.State != MEM_COMMIT {
+            return false;
+        }
+        let ok = info.Protect
+            & (PAGE_READONLY
+                | PAGE_READWRITE
+                | PAGE_WRITECOPY
+                | PAGE_EXECUTE_READ
+                | PAGE_EXECUTE_READWRITE
+                | PAGE_EXECUTE_WRITECOPY);
+        if info.Protect & (PAGE_NOACCESS | PAGE_GUARD) != 0 || ok == 0 {
+            return false;
+        }
+        // The whole range must lie inside what this region commits.
+        let end = at.saturating_add(len);
+        let region_end = info.BaseAddress as usize + info.RegionSize;
+        end <= region_end
+    };
+
+    let hexdump = |out: &mut Vec<String>, tag: &str, at: usize, len: usize| {
+        let len = len.min(SHOW) & !15;
+        if len == 0 || !readable(at, len) {
+            return;
+        }
+        // SAFETY: `readable` said these bytes are committed and readable.
+        let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
+        for (row, chunk) in bytes.chunks(16).enumerate() {
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+            let ascii: String = chunk
+                .iter()
+                .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+                .collect();
+            out.push(format!(
+                "    {tag} {:#x}: {:<47} |{ascii}|",
+                at + row * 16,
+                hex.join(" ")
+            ));
+        }
+    };
+
+    // What each register points at. `rdi`/`rsi` and the first two quadwords
+    // of what they name is what a walk of a list or an array needs.
+    let regs: [(&str, u64); 17] = [
+        ("rax", context.Rax), ("rbx", context.Rbx), ("rcx", context.Rcx), ("rdx", context.Rdx),
+        ("rsi", context.Rsi), ("rdi", context.Rdi), ("rbp", context.Rbp), ("rsp", context.Rsp),
+        ("r8", context.R8), ("r9", context.R9), ("r10", context.R10), ("r11", context.R11),
+        ("r12", context.R12), ("r13", context.R13), ("r14", context.R14), ("r15", context.R15),
+        ("rip", context.Rip),
+    ];
+    out.push("  pointed at (96 bytes each, readable ones only):".to_owned());
+    for (name, value) in regs {
+        let at = value as usize;
+        if at < 0x10000 {
+            out.push(format!("    {name} = {at:#x} (not an address)"));
+            continue;
+        }
+        if !readable(at, 16) {
+            out.push(format!(
+                "    {name} = {at:#x} ({}) [{}]",
+                memory_at(at),
+                crate::allocs::describe(at)
+            ));
+            continue;
+        }
+        out.push(format!(
+            "    {name} = {at:#x} (readable) [{}]",
+            crate::allocs::describe(at)
+        ));
+        hexdump(&mut out, name, at, SHOW);
+    }
+
+    // Which field held the address that faulted.
+    //
+    // An access violation at an address nobody mapped is that address having
+    // been read out of memory - a pointer field, a list entry, a count taken
+    // as one. Naming the field is the whole question: `read 0xc98` says a
+    // null was dereferenced, `read 0xffffffffffffffff` says a field that was
+    // never written was taken as a pointer, and where that field sits (in
+    // which structure, made by whom) is what says which writer did not run.
+    // Searched for here: every register's window and the top of the stack,
+    // because the value the instruction loaded is one of those.
+    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 {
+        let wanted = record.ExceptionInformation[1];
+        out.push(format!("  where {wanted:#x} (the faulting address) is held:"));
+        let mut held = 0;
+        let mut finds = |out: &mut Vec<String>, tag: &str, from: usize, bytes: &[u8]| {
+            for (i, q) in bytes.chunks_exact(8).enumerate() {
+                let value = u64::from_le_bytes(q.try_into().expect("8 bytes"));
+                if value == wanted as u64 {
+                    let field = from + i * 8;
+                    out.push(format!(
+                        "    {tag}+{:#04x} = {field:#x} [{}]",
+                        i * 8,
+                        crate::allocs::describe(field)
+                    ));
+                    held += 1;
+                }
+            }
+        };
+        for (name, value) in regs {
+            let at = value as usize;
+            if at < 0x10000 || !readable(at, 8) {
+                continue;
+            }
+            // SAFETY: `readable` said the window is committed and readable.
+            let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, SHOW & !7) };
+            finds(&mut out, name, at, bytes);
+        }
+        let stack = context.Rsp as usize;
+        const STACK_SHOW: usize = 2048;
+        if stack >= 0x10000 && readable(stack, STACK_SHOW) {
+            // SAFETY: `readable` said so.
+            let bytes = unsafe { std::slice::from_raw_parts(stack as *const u8, STACK_SHOW) };
+            finds(&mut out, "rsp", stack, bytes);
+        }
+        if held == 0 {
+            out.push("    nowhere in the registers or the top of the stack - it was computed, not loaded".to_owned());
+        }
+    }
+
+    // The chain the code that dies here walks: `rdi -> +8 -> +0x10`, with the
+    // count at `+0x18`. Which link is broken says whether the structure
+    // itself was never filled or one of its fields holds something that is
+    // not a pointer.
+    out.push(format!("  the chain at rdi ({:#x}) follows:", context.Rdi));
+    for line in crate::allocs::walk_chain(context.Rdi as usize) {
+        out.push(line);
+    }
+
+    // The bytes of the faulting instruction and those before it: enough to
+    // read the opcode and its displacement in the report without a
+    // disassembler. The code is readable, whatever the data is not.
+    let code_at = context.Rip as usize;
+    out.push(format!("  faulting code at {}:", locate(code_at)));
+    for back in [16usize, 0] {
+        let start = code_at.saturating_sub(back);
+        if readable(start, 32) {
+            // SAFETY: `readable` said so.
+            let bytes = unsafe { std::slice::from_raw_parts(start as *const u8, 32) };
+            let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            out.push(format!("    {start:#x} (-{back:02}): {}", hex.join(" ")));
+        }
+    }
+
+    // Images, so every offset in the stack above can be resolved later by
+    // whoever reads the report without this process.
+    out.push("  images:".to_owned());
+    for (base, size, name) in images() {
+        out.push(format!("    {base:#014x} +{size:#010x} {name}"));
+    }
+
+    // Threads: the faulting one first, so it can be told from the rest.
+    out.push("  threads (id: start):".to_owned());
+    let faulting = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    for (id, start) in threads() {
+        let here = if id == faulting { "  <-- this one" } else { "" };
+        out.push(format!("    {id}: {start}{here}"));
+    }
+
+    // The exception's own parameters, spelled out: for an access violation
+    // the kind of access and the address, which is what `read 0xc98` above
+    // came from, and for anything else whatever the thrower passed.
+    out.push(format!(
+        "  exception code {:#010x}, {} parameters: {:?}",
+        record.ExceptionCode as u32,
+        record.NumberParameters,
+        &record.ExceptionInformation[..(record.NumberParameters as usize).min(15)]
+    ));
+
+    // The HLE calls just before the fault, oldest first, when they were
+    // traced (`VICTORY_CALL_LOG=1`): the call that was meant to fill what the
+    // title then walked wrongly is in here.
+    let (noted, free) = crate::thunks::note_census();
+    out.push(format!(
+        "  HLE calls noted {noted} (the log is {}):",
+        if free { "free" } else { "held by the faulting thread" }
+    ));
+    let shown = crate::thunks::describe_by_thread(12);
+    if shown.is_empty() {
+        out.push("    none - the tracing stubs were not called".to_owned());
+    } else {
+        out.extend(shown);
+    }
+    out
+}
+
+/// Loaded images as (base, size, name), from the process's module list.
+fn images() -> Vec<(usize, usize, String)> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+    };
+    let mut out = Vec::new();
+    // SAFETY: a snapshot handle we close below; the structures are ours.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
+        if snapshot.is_null() || snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: MODULEENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+        let mut ok = Module32FirstW(snapshot, &mut entry) != 0;
+        while ok {
+            let len = entry.szModule.iter().position(|&c| c == 0).unwrap_or(entry.szModule.len());
+            out.push((
+                entry.modBaseAddr as usize,
+                entry.modBaseSize as usize,
+                String::from_utf16_lossy(&entry.szModule[..len]),
+            ));
+            ok = Module32NextW(snapshot, &mut entry) != 0;
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snapshot);
+    }
+    out.sort_by_key(|(base, _, _)| *base);
+    out
+}
+
+/// Threads of the process as (id, start address), from its thread list.
+fn threads() -> Vec<(u32, String)> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    let mut out = Vec::new();
+    // SAFETY: a snapshot handle we close below; the structures are ours.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot.is_null() || snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let me = windows_sys::Win32::System::Threading::GetCurrentProcessId();
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut ok = Thread32First(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32OwnerProcessID == me {
+                out.push((entry.th32ThreadID, String::new()));
+            }
+            ok = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snapshot);
+    }
+    out.sort_by_key(|(id, _)| *id);
+    out
 }
 
 /// Return addresses of the faulting thread's frames, from the faulting

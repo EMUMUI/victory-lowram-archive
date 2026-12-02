@@ -1,0 +1,947 @@
+VIctory profile, process 10884
+sampled 148.7 s in 83202 looks (1000 asked a second, 1.79 ms between looks, 5332 late); 3010 frames presented meanwhile (49.4 ms a frame)
+24 threads followed (24 still running); a thread looked at stood still under 20 us half the times, under 3670 us 99 in 100, 180310 us at longest, 173.6 us on average, 337416 times; 798863 call sites kept
+a thread may stand still for looks 3.0 % of its time (VICTORY_PROFILE_BUDGET): one whose looks cost more is looked at every 2nd, 3rd... tick while it runs ("every" below); its samples stand for more time each, so the times stay right
+the sampler's thread used 14.9 % of one processor
+names of ours: from E:\victory-fork\target\diag\victory.pdb
+
+How to read. Every number is ms a frame unless it is a %. A role's time is its threads' together: five recording threads can make more than a frame.
+  own      time with the function as the innermost frame; a call into the kernel (ntdll!Nt..., win32u!Nt...) is the kernel working or waiting for that caller
+  with     own time plus everything the function called
+  on cpu   share of the own time the thread was on a processor (its cycle counter): low means it stood there blocked
+  waiting  samples whose innermost frame is one of the kernel's waits; under WAITS they are given to the function of ours that waited
+  looks    times a thread was sampled; not susp: of those, the ones answered without suspending it (it had not run since the look before); cut: stacks that did not reach the thread's first frame; look us: what a suspension of it takes
+  title+0x1234 is the title's function starting at that offset; nvwgf2umx.dll+0x1234 a driver function with no name; [frames not kept] marks stacks deeper than 48 frames or 128 KB
+
+THREADS
+  role        thread  name, or where it started      ms a frame on cpu % waiting %     looks not susp  failed     cut every  look us  mostly in (own time)
+  submit       18508  at title+0x2215ea0                  49.1     17.2      79.2     80218    57978       0    1103     1     21.4  ntdll!NtWaitForSingleObject (65 %)
+  record       28960  at title+0x2215ea0                  49.1     16.2      81.6     63240    35135       0     344     1     25.0  ntdll!NtWaitForSingleObject (49 %)
+  record       27768  at title+0x2215ea0                  18.2     11.8      84.5     21803    16789       0      61     1     34.9  ntdll!NtWaitForSingleObject (67 %)
+  record        6652  at title+0x2215ea0                  18.2     12.0      86.2     30827    24328       0      52     1     26.9  ntdll!NtWaitForSingleObject (67 %)
+  late-wait    21288  victory-late-wait                   49.4      0.8      97.7     38228    31645       0       0     1     28.0  ntdll!ZwWaitForAlertByThreadId (98 %)
+  pipelines     9680  victory-pipelines-0                 49.4     31.1      65.0     78898    62020       0    2723     1     29.2  ntdll!ZwWaitForAlertByThreadId (65 %)
+  pipelines    28284  victory-pipelines-1                 49.4     32.0      63.4     56563    37630       0    4362     3     80.1  ntdll!ZwWaitForAlertByThreadId (63 %)
+  pipelines    19480  victory-pipelines-2                 49.4     27.8      65.7     70913    60027       0    2012     1     23.9  ntdll!ZwWaitForAlertByThreadId (66 %)
+  pipelines    31156  victory-pipelines-3                 49.4     28.6      62.6     62468    48066       0    3228     2     47.4  ntdll!ZwWaitForAlertByThreadId (63 %)
+  pipelines     3244  victory-pipelines-4                 49.4     21.6      62.4     29819    20625       0    1627     3     76.8  ntdll!ZwWaitForAlertByThreadId (62 %)
+  pipelines    25648  victory-pipelines-5                 49.4     19.4      63.1     65155    55147       0    1580     1     35.2  ntdll!ZwWaitForAlertByThreadId (63 %)
+  pipelines    25988  victory-pipelines-6                 49.4     24.4      65.4     79605    61812       0    3102     1     24.7  ntdll!ZwWaitForAlertByThreadId (65 %)
+  pipelines    16032  victory-pipelines-7                 49.4     23.1      64.0     80633    62845       0    2663     1     22.0  ntdll!ZwWaitForAlertByThreadId (64 %)
+  pipelines    28396  victory-pipelines-8                 49.4     24.8      63.7     57548    42688       0    3176     2     46.8  ntdll!ZwWaitForAlertByThreadId (64 %)
+  pipelines    31448  victory-pipelines-9                 49.4     22.1      63.9     77453    61153       0    3174     1     22.5  ntdll!ZwWaitForAlertByThreadId (64 %)
+  pipelines    28992  victory-pipelines-10                49.4     17.5      63.5     37232    26339       0    2345     2     74.6  ntdll!ZwWaitForAlertByThreadId (64 %)
+  pipelines    18372  victory-pipelines-11                49.4     13.9      28.5     43632    31797       0    2427     2     44.0  ntdll!RtlWaitOnAddress (35 %)
+  title-main   33480  title-main                          49.4      8.1      89.2     82127    55680       0      34     1     28.7  ntdll!NtWaitForSingleObject (61 %)
+  busy         14340  at title+0x2215ea0                  49.1      3.3      94.7     74429    59513       0    7896     1     16.8  ntdll!NtWaitForSingleObject (94 %)
+  busy          8048  at title+0x2215ea0                  49.1      4.2      86.8     81727    71345       0       7     1     15.7  ntdll!NtWaitForSingleObject (86 %)
+  busy         27700  at title+0x2215ea0                  49.1      4.9      92.4     77864    60717       0    7578     1     20.5  ntdll!NtWaitForSingleObject (91 %)
+  busy         24516  at title+0x2215ea0                  49.1      2.6      87.6     80036    65580       0    7268     1     17.6  ntdll!NtWaitForSingleObject (87 %)
+  busy         30324  at title+0x2215ea0                  48.8      4.5      86.5     70710    61044       0      15     1     23.9  ntdll!NtWaitForSingleObject (85 %)
+  busy         15140  at title+0x2215ea0                  48.5      1.5      97.3     61313    55122       0       4     1     28.8  ntdll!NtWaitForSingleObject (97 %)
+
+=== SUBMITTING (threads that send lists to the card: Host::submit) ===  1 thread: 49.1 ms a frame, on a processor 8.4 (17 %), waiting 38.9 (79 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                    2.72    5.5     32.74   66.7     36.27   73.9
+    graphics driver         1.15    2.3      1.55    3.2      3.32    6.8
+    d3d12 / dxgi            0.16    0.3      1.98    4.0      3.32    6.8
+    ntdll + kernel         44.79   91.2      0.00    0.0     44.79   91.2
+    title                   0.01    0.0     12.82   26.1     48.40   98.6
+    other                   0.27    0.5      0.00    0.0      0.95    1.9
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+        31.85   64.9     31.85   64.9       4  ntdll!NtWaitForSingleObject
+         6.53   13.3      6.53   13.3       7  ntdll!ZwWaitForAlertByThreadId
+         1.83    3.7      1.83    3.7      88  ntdll!ZwReadVirtualMemory
+         0.79    1.6      0.79    1.6      75  ntdll!NtProtectVirtualMemory
+         0.68    1.4      0.68    1.4      78  blake3_hash_many_avx512
+         0.52    1.1      0.52    1.1      25  win32u!NtGdiDdDDIDestroyAllocation2
+         0.51    1.0      0.51    1.0      17  win32u!NtGdiDdDDIWaitForSynchronizationObjectFromCpu
+         0.43    0.9      0.43    0.9      87  ntdll!NtQueryVirtualMemory
+         0.42    0.9      0.42    0.9      17  win32u!NtGdiDdDDIFreeGpuVirtualAddress
+         0.33    0.7      0.33    0.7      38  ntdll!NtWriteFile
+         0.21    0.4      0.21    0.4      79  ntdll!NtGetWriteWatch
+         0.20    0.4      0.22    0.5      56  ntdll.dll+0x55ad0
+         0.19    0.4      0.19    0.4      61  alloc::collections::btree::map::BTreeMap::get
+         0.13    0.3      0.13    0.3      70  alloc::collections::btree::node::Handle::right_kv
+         0.13    0.3      1.80    3.7      61  victory_gpu::descriptor::sync_heaps
+         0.12    0.3      0.12    0.3      61  ntdll!NtAlertThreadByThreadIdEx
+         0.12    0.2      0.12    0.2      53  win32u!NtGdiDdDDISubmitCommandToHwQueue
+         0.11    0.2      2.18    4.4      80  victory_gpu::watch::writes
+         0.11    0.2      0.11    0.2      30  VCRUNTIME140.dll+0x1c010
+         0.09    0.2      0.26    0.5      83  victory_gpu::descriptor::host::HostHeap::note_buffer
+         0.08    0.2      0.08    0.2      57  win32u!NtGdiDdDDISubmitSignalSyncObjectsToHwQueue
+         0.08    0.2      0.15    0.3      92  victory_formats::texture::Layout::walk
+         0.08    0.2      0.08    0.2      72  ntdll.dll+0x7210
+         0.07    0.2      0.45    0.9      69  alloc::vec::Vec::extend_desugared
+         0.07    0.1      0.07    0.1      90  VCRUNTIME140.dll+0x1bc50
+         0.07    0.1      0.20    0.4      66  ntdll!RtlFreeHeap
+         0.07    0.1      0.07    0.1      56  ntdll.dll+0xa600
+         0.07    0.1      0.97    2.0      57  victory_gpu::resource::let_go_idle
+         0.06    0.1      0.06    0.1       5  ntdll!ZwCreateTimer2
+         0.05    0.1      0.05    0.1      62  nvwgf2umx.dll+0xfbf240
+         0.05    0.1     11.23   22.9      67  victory_gpu::host::Host::submit
+         0.04    0.1      0.13    0.3      83  std::sys::sync::mutex::futex::Mutex::unlock
+         0.04    0.1      0.04    0.1      78  core::core_arch::x86::sse2::_mm_movemask_epi8
+         0.04    0.1      0.99    2.0      82  std::sys::sync::mutex::futex::Mutex::lock
+         0.04    0.1      0.04    0.1      87  core::intrinsics::likely
+         0.03    0.1      0.09    0.2      58  core::ops::function::impls::impl$4::call_once
+         0.03    0.1      0.05    0.1      80  alloc::collections::btree::node::NodeRef::find_key_index
+         0.03    0.1      0.03    0.1      58  win32u!NtGdiDdDDICreateAllocation
+         0.03    0.1      1.23    2.5      81  victory_gpu::shadow::Shadow::copy_stale
+         0.03    0.1      0.03    0.1      49  win32u!NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.00    0.0     48.40   98.6       -  title+0x2215ea0
+         0.00    0.0     48.40   98.6      14  title+0x2481e90
+         0.00    0.0     31.85   64.9       -  KERNELBASE!WaitForSingleObjectEx
+        31.85   64.9     31.85   64.9       4  ntdll!NtWaitForSingleObject
+         0.01    0.0     19.09   38.9       9  victory_gpu::frame::wait
+         0.00    0.0     14.54   29.6       -  victory_gpu::queue::execute
+         0.00    0.0     14.54   29.6       -  victory_gpu::queue::execute_now
+         0.00    0.0     14.54   29.6       -  victory_gpu::queue::submit_cut
+         0.00    0.0     14.15   28.8      99  victory_gpu::host::Host::execute_late
+         0.00    0.0     12.82   26.1       -  title+0x6180
+         0.00    0.0     12.82   26.1       -  title+0x4e7f340
+         0.00    0.0     12.82   26.1       -  title+0x569f0
+         0.01    0.0     12.14   24.7      18  victory_gpu::queue::release_held_now
+         0.05    0.1     11.23   22.9      67  victory_gpu::host::Host::submit
+         6.53   13.3      6.53   13.3       7  ntdll!ZwWaitForAlertByThreadId
+         0.00    0.0      6.25   12.7      79  KERNELBASE!WaitOnAddress
+         0.03    0.1      6.25   12.7      77  ntdll!RtlWaitOnAddress
+         0.02    0.0      2.54    5.2      94  victory_gpu::shadow::Shadow::update
+         0.00    0.0      2.51    5.1      92  victory_gpu::shadow::Shadow::update_free
+         0.00    0.0      2.24    4.6      70  victory_gpu::host::Batch::flush
+         0.00    0.0      2.22    4.5       -  victory_gpu::host::Host::settle
+         0.00    0.0      2.22    4.5       -  victory_gpu::host::relay_wait
+         0.11    0.2      2.18    4.4      80  victory_gpu::watch::writes
+         0.00    0.0      1.84    3.7      97  KERNELBASE!ReadProcessMemory
+         1.83    3.7      1.83    3.7      88  ntdll!ZwReadVirtualMemory
+         0.00    0.0      1.82    3.7       -  victory_gpu::queue::present
+         0.13    0.3      1.80    3.7      61  victory_gpu::descriptor::sync_heaps
+         0.00    0.0      1.76    3.6       -  victory_gpu::queue::present_now
+         0.00    0.0      1.76    3.6       -  victory_gpu::host::Host::present
+         0.00    0.0      1.76    3.6      98  victory_gpu::host::Host::present_now
+         0.00    0.0      1.60    3.3      98  victory_gpu::host::copy_mapped
+         0.03    0.1      1.23    2.5      81  victory_gpu::shadow::Shadow::copy_stale
+         0.00    0.0      1.19    2.4       -  victory_gpu::shadow::Shadow::copy
+         0.02    0.0      1.12    2.3      76  victory_gpu::descriptor::host::HostHeap::mirror
+         0.00    0.0      1.11    2.3      76  D3D12Core.dll+0x60470
+         0.00    0.0      1.11    2.3      85  d3d12.dll+0x2330
+         0.00    0.0      1.11    2.3       -  d3d12.dll+0x26e0
+         0.00    0.0      1.11    2.3      24  d3d12.dll+0x4af0
+         0.00    0.0      1.11    2.3       -  d3d12.dll+0x27b0
+         0.00    0.0      1.11    2.3       -  D3D12Core.dll+0x44040
+  WAITS (38.9 ms a frame, 79 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+        19.00   38.7  sleep                    -                victory_gpu::frame::wait
+        12.82   26.1  event or handle          -                title+0x569f0
+         2.97    6.0  condition variable       -                victory_gpu::host::Host::execute_late
+         2.22    4.5  condition variable       -                victory_gpu::host::relay_wait
+         0.48    1.0  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::mirror
+         0.22    0.5  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12Device::CreateCommandList<ref$<windows::Win32::Graphics:...::Graphics::Direct3D12::ID3D12GraphicsCommandList>
+         0.19    0.4  lock (ours)              -                victory_gpu::watch::guards
+         0.19    0.4  graphics kernel          d3d12 / dxgi     victory_gpu::host::Host::submit
+         0.11    0.2  lock (ours)              -                victory_gpu::fence::pace::signal_called
+         0.06    0.1  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12Device::CreateCommandList<ref$<windows::Win32::Graphics:...::Graphics::Direct3D12::ID3D12GraphicsCommandList>
+         0.05    0.1  lock (critical section)  -                victory_gpu::copystat::impl$0::realloc
+         0.05    0.1  lock (critical section)  graphics driver  victory_gpu::host::retire<alloc::sync::Arc<victory_gpu::resource::HostTexture,alloc::alloc::Global> >
+         0.04    0.1  lock (ours)              -                victory_gpu::watch::writes
+         0.04    0.1  lock (ours)              -                tracing_subscriber::fmt::fmt_layer::impl$12::on_event::closure$0
+         0.04    0.1  lock (critical section)  -                victory_gpu::copystat::impl$0::alloc
+         0.04    0.1  event or handle          graphics driver  victory_gpu::host::Host::present_now
+         0.03    0.1  lock (critical section)  graphics driver  victory_gpu::host::HostList::reset
+         0.03    0.1  lock (ours)              -                victory_gpu::inplace::views
+         0.03    0.1  condition variable       -                victory_gpu::shadow::wide
+         0.03    0.1  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12Device::CreateCommittedResource
+         0.03    0.1  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::CopyTextureRegion
+         0.03    0.1  lock (ours)              -                victory_gpu::cardmeter::begin
+         0.02    0.0  lock (critical section)  -                victory_gpu::descriptor::sync_heaps
+         0.02    0.0  lock (ours)              -                victory_gpu::resource::host_waits
+         0.02    0.0  lock (critical section)  -                victory_gpu::copystat::impl$0::alloc_zeroed
+         0.02    0.0  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::ResolveQueryData
+         0.01    0.0  lock (ours)              -                victory_gpu::texture::unstage
+         0.01    0.0  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::keep
+         0.01    0.0  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::Close
+         0.01    0.0  graphics kernel          d3d12 / dxgi     victory_gpu::host::Host::present_now
+  HOTTEST LINES OF OURS (own time)
+         0.19    0.4  collections\btree\map.rs:723  (alloc::collections::btree::map::BTreeMap::get)
+         0.13    0.3  collections\btree\node.rs:896  (alloc::collections::btree::node::Handle::right_kv)
+         0.12    0.2  victory-gpu\src\descriptor.rs:229  (victory_gpu::descriptor::sync_heaps)
+         0.11    0.2  victory-gpu\src\watch.rs:420  (victory_gpu::watch::writes)
+         0.06    0.1  src\vec\mod.rs:4047  (alloc::vec::Vec::extend_desugared)
+         0.06    0.1  victory-formats\src\texture.rs:696  (victory_formats::texture::Layout::walk)
+         0.05    0.1  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:103  (blake3_hash_many_avx512)
+         0.05    0.1  victory-gpu\src\resource.rs:1804  (victory_gpu::resource::let_go_idle)
+         0.04    0.1  sync\mutex\futex.rs:90  (std::sys::sync::mutex::futex::Mutex::unlock)
+         0.04    0.1  src\x86\sse2.rs:1621  (core::core_arch::x86::sse2::_mm_movemask_epi8)
+         0.04    0.1  sync\mutex\futex.rs:32  (std::sys::sync::mutex::futex::Mutex::lock)
+         0.04    0.1  src\intrinsics\mod.rs:436  (core::intrinsics::likely)
+         0.03    0.1  src\ops\function.rs:310  (core::ops::function::impls::impl$4::call_once)
+         0.03    0.1  victory-gpu\src\shadow.rs:3701  (victory_gpu::shadow::Shadow::copy_stale)
+         0.03    0.1  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:109  (blake3_hash_many_avx512)
+         0.03    0.1  collections\btree\search.rs:225  (alloc::collections::btree::node::NodeRef::find_key_index)
+         0.03    0.1  collections\btree\navigate.rs:722  (alloc::collections::btree::node::Handle::next_leaf_edge)
+         0.03    0.1  src\sync\atomic.rs:3923  (core::sync::atomic::atomic_add)
+         0.02    0.1  src\descriptor\host.rs:1654  (victory_gpu::descriptor::host::HostHeap::note_buffer)
+         0.02    0.0  src\descriptor\host.rs:1652  (victory_gpu::descriptor::host::HostHeap::note_buffer)
+         0.02    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:105  (blake3_hash_many_avx512)
+         0.02    0.0  victory-gpu\src\host.rs:6074  (victory_gpu::host::Host::submit)
+         0.02    0.0  victory-gpu\src\shadow.rs:3536  (victory_gpu::shadow::Shadow::update)
+         0.02    0.0  src\descriptor\host.rs:1666  (victory_gpu::descriptor::host::HostHeap::note_buffer)
+         0.02    0.0  src\descriptor\host.rs:1657  (victory_gpu::descriptor::host::HostHeap::note_buffer)
+  STACKS (the 12 heaviest of 3445, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+        19.00   38.7  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x2481e90 > victory_gpu::frame::wait > std::sys::thread::windows::sleep > std::sys::thread::windows::sleep::high_precision_sleep > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+        12.82   26.1  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x2481e90 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         2.17    4.4  ... victory_gpu::host::Host::settle > victory_gpu::host::relay_wait > std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         2.03    4.1  ... victory_gpu::queue::submit_cut > victory_gpu::queue::release_held_now > victory_gpu::host::Host::execute_late > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.94    1.9  ... victory_gpu::queue::execute_now > victory_gpu::queue::submit_cut > victory_gpu::host::Host::execute_late > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.90    1.8  ... victory_gpu::host::Host::execute_late > victory_gpu::host::Host::submit > victory_gpu::host::Batch::flush > victory_gpu::shadow::Shadow::update > victory_gpu::shadow::Shadow::update_free > victory_gpu::shadow::Shadow::copy_stale > victory_gpu::shadow::Shadow::copy > victory_gpu::host::copy_mapped > KERNELBASE!ReadProcessMemory > ntdll!ZwReadVirtualMemory
+         0.65    1.3  [frames not kept] > [code in no loaded module] > [code in no loaded module] > blake3_hash_many_avx512
+         0.37    0.8  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d01b0 > D3D12Core.dll+0x12880 > D3D12Core.dll+0x129e4 > win32u!NtGdiDdDDIDestroyAllocation2
+         0.34    0.7  ... victory_gpu::queue::submit_cut > victory_gpu::queue::release_held_now > victory_gpu::host::Host::execute_late > victory_gpu::host::Host::submit > victory_gpu::host::Batch::flush > victory_gpu::shadow::Shadow::update > victory_gpu::shadow::Shadow::update_free > victory_gpu::watch::writes > KERNELBASE!VirtualProtect > ntdll!NtProtectVirtualMemory
+         0.32    0.7  ... title+0x2481e90 > victory_gpu::queue::execute > victory_gpu::queue::execute_now > victory_gpu::queue::submit_cut > victory_gpu::queue::release_held_now > victory_gpu::host::Host::execute_late > victory_gpu::host::Host::submit > victory_gpu::host::copy_mapped > KERNELBASE!ReadProcessMemory > ntdll!ZwReadVirtualMemory
+         0.28    0.6  ... victory_gpu::descriptor::sync_heaps > victory_gpu::descriptor::host::HostHeap::mirror > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.27    0.6  ... victory_gpu::queue::execute_now > victory_gpu::queue::submit_cut > victory_gpu::queue::release_held_now > victory_gpu::host::Host::execute_late > victory_gpu::host::Host::submit > victory_gpu::texture::Staging::refresh > victory_gpu::texture::Staging::refresh_now > victory_gpu::watch::writes > KERNELBASE!VirtualProtect > ntdll!NtProtectVirtualMemory
+
+=== RECORDING (threads that make list calls and do not submit) ===  3 threads: 85.6 ms a frame, on a processor 12.3 (14 %), waiting 71.2 (83 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                    2.98    3.5     13.15   15.4     19.64   23.0
+    graphics driver         1.46    1.7      2.04    2.4      3.40    4.0
+    d3d12 / dxgi            0.48    0.6      4.46    5.2      6.03    7.0
+    ntdll + kernel         77.24   90.3      0.00    0.0     77.26   90.3
+    title                   3.20    3.7     65.91   77.0     85.44   99.9
+    other                   0.22    0.3      0.00    0.0      0.44    0.5
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+        48.40   56.6     48.40   56.6       2  ntdll!NtWaitForSingleObject
+        13.37   15.6     13.37   15.6      18  ntdll!ZwDelayExecution
+         6.67    7.8      6.67    7.8      15  ntdll!ZwWaitForAlertByThreadId
+         2.77    3.2      2.77    3.2      26  win32u!NtGdiDdDDIWaitForSynchronizationObjectFromCpu
+         2.02    2.4      5.56    6.5      88  title+0x4fb0ad0
+         1.37    1.6      1.37    1.6       4  ntdll!NtMapViewOfSectionEx
+         0.99    1.2      0.99    1.2      74  ntdll!ZwReadVirtualMemory
+         0.77    0.9      0.77    0.9      44  win32u!NtGdiDdDDICreateAllocation
+         0.40    0.5      0.40    0.5      73  ntdll!NtQueryVirtualMemory
+         0.36    0.4      0.36    0.4      36  ntdll!RtlQueryPerformanceCounter
+         0.26    0.3     12.87   15.0      68  victory_gpu::draw::State::bind
+         0.25    0.3      0.25    0.3      53  std::sys::sync::mutex::futex::Mutex::spin
+         0.24    0.3      0.24    0.3      32  ntdll!NtWriteFile
+         0.24    0.3      0.24    0.3      27  ntdll!ZwUnmapViewOfSectionEx
+         0.22    0.3      0.24    0.3      58  ntdll.dll+0x55ad0
+         0.20    0.2      0.20    0.2      29  win32u!NtGdiDdDDILock2
+         0.17    0.2      0.17    0.2      29  ntdll!NtFreeVirtualMemory
+         0.16    0.2      5.77    6.7      59  ntdll!RtlWaitOnAddress
+         0.12    0.1      4.83    5.6      63  std::sys::sync::mutex::futex::Mutex::lock
+         0.12    0.1     10.04   11.7      25  title+0x120530
+         0.10    0.1      0.10    0.1       1  ntdll!NtCreateFile
+         0.10    0.1      0.10    0.1      65  D3D12Core.dll+0x2f140
+         0.10    0.1      0.10    0.1      58  ntdll!NtAlertThreadByThreadIdEx
+         0.10    0.1      0.17    0.2      52  alloc::collections::btree::node::NodeRef::find_key_index
+         0.07    0.1      0.09    0.1      64  nvwgf2umx.dll+0x336de0
+         0.07    0.1      0.07    0.1      68  blake3_hash_many_avx512
+         0.07    0.1      0.07    0.1      51  win32u!NtGdiDdDDIMapGpuVirtualAddress
+         0.06    0.1      0.10    0.1      66  alloc::collections::btree::node::NodeRef::find_leaf_edges_spanning_range<alloc::collections::btree::...ops::range::RangeToInclusive<tuple$<u64,usize> > >
+         0.06    0.1      0.09    0.1      76  core::hash::sip::impl$5::write<core::hash::sip::Sip13Rounds>
+         0.06    0.1     13.43   15.7      88  ntdll!RtlDelayExecution
+         0.06    0.1      0.06    0.1      60  core::core_arch::x86::sse2::_mm_movemask_epi8
+         0.05    0.1      0.05    0.1      26  win32u!NtGdiDdDDIMakeResident
+         0.05    0.1      0.17    0.2      66  victory_gpu::descriptor::host::HostHeap::note_buffer
+         0.05    0.1      1.00    1.2      69  victory_gpu::descriptor::host::buffer_srv
+         0.05    0.1      0.05    0.1      36  ntdll!NtProtectVirtualMemory
+         0.05    0.1      0.16    0.2      70  nvwgf2umx.dll+0x5182e0
+         0.05    0.1      0.07    0.1      52  alloc::collections::btree::navigate::LazyLeafRange::next_unchecked
+         0.05    0.1      0.14    0.2      67  std::sys::sync::mutex::futex::Mutex::unlock
+         0.05    0.1      0.05    0.1      53  core::ptr::copy_nonoverlapping
+         0.05    0.1      0.05    0.1      71  VCRUNTIME140.dll+0x1e570
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.00    0.0     85.34   99.7       -  title+0x2215ea0
+         0.00    0.0     48.98   57.2       -  title+0x23cefe0
+         0.00    0.0     48.96   57.2       -  title+0x23cf210
+         0.00    0.0     48.40   56.6      48  KERNELBASE!WaitForSingleObjectEx
+        48.40   56.6     48.40   56.6       2  ntdll!NtWaitForSingleObject
+         0.00    0.0     36.37   42.5       -  title+0x43c4140
+         0.00    0.0     30.54   35.7       -  title+0x4fd1ad0
+         0.00    0.0     30.11   35.2      93  title+0x4fd1b20
+         0.00    0.0     18.35   21.5       -  title+0x23cf4c0
+         0.00    0.0     18.31   21.4       -  title+0x11fd60
+         0.00    0.0     18.22   21.3      16  title+0x120790
+         0.00    0.0     18.20   21.3       2  title+0xc9e5e0
+         0.01    0.0     18.20   21.3       5  title+0x24846d0
+         0.00    0.0     18.18   21.2       -  title+0x43c38a0
+         0.00    0.0     15.01   17.5       -  title+0x569f0
+         0.00    0.0     14.83   17.3       -  title+0x6180
+         0.00    0.0     14.83   17.3       -  title+0x4e7f340
+         0.00    0.0     13.46   15.7       -  title+0x43c4370
+         0.02    0.0     13.45   15.7      88  KERNELBASE!SleepEx
+         0.06    0.1     13.43   15.7      88  ntdll!RtlDelayExecution
+        13.37   15.6     13.37   15.6      18  ntdll!ZwDelayExecution
+         0.26    0.3     12.87   15.0      68  victory_gpu::draw::State::bind
+         0.00    0.0     12.39   14.5       -  title+0xcd72b0
+         0.00    0.0     12.39   14.5       -  title+0xcd7320
+         0.12    0.1     10.04   11.7      25  title+0x120530
+         0.00    0.0      8.63   10.1      73  victory_gpu::draw::State::prepare_for
+         6.67    7.8      6.67    7.8      15  ntdll!ZwWaitForAlertByThreadId
+         0.01    0.0      6.50    7.6      81  victory_gpu::list::execute_indirect
+         0.00    0.0      5.78    6.8      89  KERNELBASE!WaitOnAddress
+         0.16    0.2      5.77    6.7      59  ntdll!RtlWaitOnAddress
+         0.00    0.0      5.56    6.5       -  title+0x4fb0a90
+         2.02    2.4      5.56    6.5      88  title+0x4fb0ad0
+         0.00    0.0      5.56    6.5      43  title+0x2474740
+         0.03    0.0      5.37    6.3      61  victory_gpu::descriptor::host::HostHeap::mirror
+         0.00    0.0      4.89    5.7      67  title+0x139bb0
+         0.00    0.0      4.89    5.7      83  title+0x4ff4760
+         0.01    0.0      4.42    5.2      56  victory_gpu::draw::State::heap_textures
+         0.01    0.0      4.05    4.7      21  D3D12Core.dll+0x824dc
+         0.00    0.0      4.03    4.7      79  D3D12Core.dll+0x61ca0
+         0.00    0.0      4.03    4.7       -  D3D12Core.dll+0x83ab0
+  WAITS (71.2 ms a frame, 83 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+        22.92   26.8  event or handle          -                title+0x43c4140
+        15.00   17.5  event or handle          -                title+0x569f0
+         9.65   11.3  sleep                    -                title+0x120530
+         8.93   10.4  event or handle          -                title+0x43c38a0
+         3.45    4.0  sleep                    -                title+0x4fb0ad0
+         2.82    3.3  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::mirror
+         1.51    1.8  event or handle          -                title+0x5378c70
+         1.43    1.7  graphics kernel          d3d12 / dxgi     victory_gpu::resource::host_texture_as
+         1.11    1.3  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12Device::CreateCommittedResource
+         0.91    1.1  condition variable       -                victory_gpu::pipeline::make::ready
+         0.52    0.6  lock (ours)              -                victory_gpu::shadow::loose
+         0.47    0.5  condition variable       -                title-cb7145+0x237a0
+         0.30    0.4  lock (ours)              -                victory_gpu::shadow::buffers
+         0.22    0.3  lock (ours)              -                victory_gpu::watch::guards
+         0.20    0.2  lock (critical section)  graphics driver  victory_gpu::resource::host_texture_as
+         0.19    0.2  lock (ours)              -                victory_gpu::draw::State::bind
+         0.18    0.2  sleep                    -                title+0x126820
+         0.16    0.2  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12Device::CreateCommittedResource
+         0.13    0.1  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::CopyTextureRegion
+         0.11    0.1  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::keep
+         0.10    0.1  lock (ours)              -                victory_gpu::resource::hand_out_resource
+         0.09    0.1  lock (critical section)  graphics driver  victory_gpu::draw::State::bind
+         0.08    0.1  sleep                    -                title+0x4fd1b20
+         0.08    0.1  lock (ours)              -                victory_gpu::resource::textures
+         0.06    0.1  lock (ours)              -                tracing_subscriber::fmt::fmt_layer::impl$12::on_event::closure$0
+         0.06    0.1  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::texture_slot_made_from
+         0.05    0.1  lock (critical section)  -                victory_gpu::copystat::impl$0::realloc
+         0.04    0.0  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::CopyTextureRegion
+         0.03    0.0  lock (ours)              -                victory_gpu::texture::staging
+         0.03    0.0  lock (ours)              -                victory_gpu::host::retire<windows::Win32::Graphics::Direct3D12::ID3D12Resource>
+  HOTTEST LINES OF OURS (own time)
+         0.25    0.3  sync\mutex\futex.rs:77  (std::sys::sync::mutex::futex::Mutex::spin)
+         0.12    0.1  sync\mutex\futex.rs:32  (std::sys::sync::mutex::futex::Mutex::lock)
+         0.10    0.1  victory-gpu\src\draw.rs:1163  (victory_gpu::draw::State::bind)
+         0.09    0.1  victory-gpu\src\draw.rs:1228  (victory_gpu::draw::State::bind)
+         0.08    0.1  collections\btree\search.rs:225  (alloc::collections::btree::node::NodeRef::find_key_index)
+         0.06    0.1  src\x86\sse2.rs:1621  (core::core_arch::x86::sse2::_mm_movemask_epi8)
+         0.05    0.1  collections\btree\navigate.rs:291  (alloc::collections::btree::node::NodeRef::find_leaf_edges_spanning...ToInclusive<tuple$<u64,usize> > >)
+         0.05    0.1  collections\btree\navigate.rs:161  (alloc::collections::btree::navigate::LazyLeafRange::next_unchecked)
+         0.05    0.1  sync\mutex\futex.rs:90  (std::sys::sync::mutex::futex::Mutex::unlock)
+         0.05    0.1  src\ptr\mod.rs:549  (core::ptr::copy_nonoverlapping)
+         0.04    0.0  alloc\src\sync.rs:2428  (alloc::sync::impl$32::clone)
+         0.04    0.0  windows-core-0.62.2\src\interface.rs:41  (windows_core::interface::Interface::assume_vtable)
+         0.04    0.0  src\descriptor\host.rs:2518  (victory_gpu::descriptor::host::buffer_srv)
+         0.04    0.0  iter\traits\iterator.rs:2494  (core::iter::traits::iterator::Iterator::try_fold)
+         0.04    0.0  collections\btree\map.rs:723  (alloc::collections::btree::map::BTreeMap::get)
+         0.04    0.0  core\src\bool.rs:66  (core::bool::impl$0::then)
+         0.04    0.0  collections\btree\map.rs:1012  (alloc::collections::btree::map::BTreeMap::get_mut)
+         0.03    0.0  src\ptr\mod.rs:1939  (core::ptr::write)
+         0.02    0.0  iter\adapters\take.rs:90  (core::iter::adapters::take::impl$1::try_fold::check::closure$0)
+         0.02    0.0  src\sync\once_lock.rs:156  (std::sync::once_lock::OnceLock::get)
+         0.02    0.0  src\descriptor\host.rs:709  (victory_gpu::descriptor::host::TextureQueue::census)
+         0.02    0.0  src\descriptor\host.rs:2005  (victory_gpu::descriptor::host::HostHeap::mirror)
+         0.02    0.0  src\sync\atomic.rs:3923  (core::sync::atomic::atomic_add)
+         0.02    0.0  victory-gpu\src\draw.rs:1207  (victory_gpu::draw::State::bind)
+         0.02    0.0  victory-gpu\src\resource.rs:1327  (victory_gpu::resource::hosted)
+  STACKS (the 12 heaviest of 8605, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+        22.92   26.8  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x43c4140 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+        12.13   14.2  ... title+0x120790 > title+0xc9e5e0 > title+0x24846d0 > title+0xcd72b0 > title+0xcd7320 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         9.65   11.3  ... KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x23cefe0 > title+0x23cf210 > title+0x4fd1ad0 > title+0x4fd1b20 > title+0x120530 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         8.93   10.4  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x23cefe0 > title+0x23cf210 > title+0x23cf4c0 > title+0x43c38a0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         2.72    3.2  ... title+0x11fd60 > title+0x120790 > title+0xc9e5e0 > title+0x24846d0 > title+0x2474740 > title+0x4fb0a90 > title+0x4fb0ad0 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         2.01    2.4  ... title+0x23cf210 > title+0x23cf4c0 > title+0x43c38a0 > title+0x11fd60 > title+0x120790 > title+0xc9e5e0 > title+0x24846d0 > title+0x2474740 > title+0x4fb0a90 > title+0x4fb0ad0
+         1.23    1.4  ... title+0x4fd22d0 > title+0x50498a0 > title+0x194110 > title+0xe88f0 > title+0xf2c470 > victory_gpu::queue::copy_page_mappings > victory_hle::modules::xmem::map_alias > victory_hle::modules::xmem::map > KERNELBASE!MapViewOfFile3 > ntdll!NtMapViewOfSectionEx
+         1.09    1.3  ... title+0x23cefe0 > title+0x23cf210 > title+0x23cf4c0 > title+0x43c38a0 > title+0x2a42d0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.79    0.9  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x43c4140 > title+0x43c4370 > title+0x10e170 > title+0x5378c70 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.71    0.8  ... title+0x11fd60 > title+0x120790 > title+0xc9e5e0 > title+0x24846d0 > title+0x2474740 > title+0x4fb0a90 > title+0x4fb0ad0 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         0.66    0.8  ... title+0x43c38a0 > title+0x2a42d0 > title+0x2474f80 > title+0x60780 > title+0x2a42d0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.56    0.7  ... title+0x41e7b0 > title+0x41e930 > title+0x525f3c0 > title+0x4b40 > title+0xa7c340 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+
+=== LATE WAIT (victory-late-wait: settles submissions sent ahead) ===  1 thread: 49.4 ms a frame, on a processor 0.4 (1 %), waiting 48.3 (98 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                    0.09    0.2     48.40   98.0     49.39  100.0
+    graphics driver         0.27    0.5      0.37    0.7      0.96    1.9
+    d3d12 / dxgi            0.03    0.1      0.63    1.3      0.99    2.0
+    ntdll + kernel         49.00   99.2      0.00    0.0     49.00   99.2
+    title                   0.00    0.0      0.00    0.0      0.00    0.0
+    other                   0.00    0.0      0.00    0.0      0.01    0.0
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+        48.27   97.7     48.27   97.7       1  ntdll!ZwWaitForAlertByThreadId
+         0.31    0.6      0.31    0.6      18  win32u!NtGdiDdDDIDestroyAllocation2
+         0.20    0.4      0.20    0.4      18  win32u!NtGdiDdDDIFreeGpuVirtualAddress
+         0.08    0.2      0.08    0.2       6  win32u!NtGdiDdDDIUnlock2
+         0.05    0.1     48.22   97.6       1  ntdll!RtlWaitOnAddress
+         0.05    0.1      0.08    0.2       9  ntdll!RtlFreeHeap
+         0.02    0.0      0.02    0.0       2  nvwgf2umx.dll+0x8f44f0
+         0.02    0.0      0.02    0.0      15  nvwgf2umx.dll+0xfbf240
+         0.02    0.0      0.02    0.0       1  nvwgf2umx.dll+0x8f88f0
+         0.02    0.0      0.08    0.2       2  D3D12Core.dll+0x3c0d0
+         0.02    0.0      0.02    0.0       3  nvwgf2umx.dll+0x45fd30
+         0.02    0.0      0.02    0.0      19  alloc::sync::impl$42::drop
+         0.01    0.0      0.83    1.7       1  core::ptr::drop_glue
+         0.01    0.0      0.01    0.0       1  nvwgf2umx.dll+0x8d3fc0
+         0.01    0.0      0.04    0.1       3  nvwgf2umx.dll+0x3c0940
+         0.01    0.0      0.01    0.0       2  nvwgf2umx.dll+0x5b4de0
+         0.01    0.0      0.05    0.1       1  victory_gpu::cardmeter::begin
+         0.01    0.0      0.01    0.0       1  victory_gpu::queue::release_held
+         0.01    0.0      0.01    0.0       3  nvwgf2umx.dll+0x2ee8d0
+         0.01    0.0      0.01    0.0       1  ntdll!RtlQueryPerformanceCounter
+         0.01    0.0      0.01    0.0      16  ntdll!NtSetInformationThread
+         0.01    0.0      0.71    1.4       2  nvwgf2umx.dll+0x213bb0
+         0.01    0.0      0.01    0.0       8  nvwgf2umx.dll+0x7c5eb0
+         0.01    0.0      0.09    0.2      12  nvwgf2umx.dll+0x840da0
+         0.01    0.0      0.02    0.0      10  nvwgf2umx.dll+0x2edca0
+         0.01    0.0      0.01    0.0      36  nvwgf2umx.dll+0x8bf190
+         0.01    0.0      0.01    0.0       1  std::sys::sync::mutex::futex::Mutex::spin
+         0.01    0.0      0.01    0.0      36  ntdll.dll+0xa600
+         0.00    0.0      0.00    0.0      37  VCRUNTIME140.dll+0x1c010
+         0.00    0.0      0.11    0.2      12  ntdll.dll+0x1bb30
+         0.00    0.0      0.08    0.2      47  nvwgf2umx.dll+0x22a120
+         0.00    0.0      0.00    0.0      21  windows_core::unknown::impl$2::drop
+         0.00    0.0      0.00    0.0      12  nvwgf2umx.dll+0x89c720
+         0.00    0.0      0.00    0.0      49  nvwgf2umx.dll+0x841f30
+         0.00    0.0      0.04    0.1      27  nvwgf2umx.dll+0x8c2c80
+         0.00    0.0      0.10    0.2       5  nvwgf2umx.dll+0x7ce610
+         0.00    0.0      0.00    0.0       5  alloc::raw_vec::RawVecInner::current_memory
+         0.00    0.0      0.11    0.2       7  nvwgf2umx.dll+0x826530
+         0.00    0.0      0.01    0.0      39  nvwgf2umx.dll+0x2f4360
+         0.00    0.0      0.00    0.0      17  nvwgf2umx.dll+0x7ee030
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.00    0.0     49.39  100.0       -  victory_gpu::host::late_helper
+        48.27   97.7     48.27   97.7       1  ntdll!ZwWaitForAlertByThreadId
+         0.00    0.0     48.22   97.6       -  KERNELBASE!WaitOnAddress
+         0.05    0.1     48.22   97.6       1  ntdll!RtlWaitOnAddress
+         0.00    0.0      6.52   13.2       -  victory_gpu::host::line
+         0.00    0.0      5.34   10.8       -  victory_gpu::queue::release_held_now
+         0.00    0.0      5.33   10.8       -  victory_gpu::queue::lock
+         0.00    0.0      1.17    2.4       -  victory_gpu::host::land
+         0.00    0.0      1.15    2.3       -  victory_gpu::list::recycle
+         0.00    0.0      1.10    2.2       -  victory_gpu::host::HostList::reset
+         0.00    0.0      0.71    1.4      23  D3D12Core.dll+0x60470
+         0.00    0.0      0.71    1.4      20  d3d12.dll+0x2330
+         0.00    0.0      0.71    1.4       -  d3d12.dll+0x26e0
+         0.00    0.0      0.71    1.4      13  d3d12.dll+0x4af0
+         0.00    0.0      0.71    1.4       -  d3d12.dll+0x27b0
+         0.00    0.0      0.71    1.4       -  D3D12Core.dll+0x44040
+         0.00    0.0      0.71    1.4       -  D3D12Core.dll+0x44120
+         0.00    0.0      0.71    1.4      23  nvwgf2umx.dll+0x7f9510
+         0.00    0.0      0.71    1.4       -  nvwgf2umx.dll+0x230120
+         0.01    0.0      0.71    1.4       2  nvwgf2umx.dll+0x213bb0
+         0.00    0.0      0.70    1.4      60  nvwgf2umx.dll+0x2a26a0
+         0.00    0.0      0.70    1.4       -  nvwgf2umx.dll+0x248ad0
+         0.00    0.0      0.60    1.2      26  nvwgf2umx.dll+0x248db0
+         0.00    0.0      0.31    0.6       -  nvwgf2umx.dll+0x2d01b0
+         0.00    0.0      0.31    0.6      22  D3D12Core.dll+0x129e4
+         0.00    0.0      0.31    0.6       -  D3D12Core.dll+0x12880
+         0.31    0.6      0.31    0.6      18  win32u!NtGdiDdDDIDestroyAllocation2
+         0.00    0.0      0.20    0.4       -  nvwgf2umx.dll+0x2d06e0
+         0.00    0.0      0.20    0.4       -  D3D12Core.dll+0x682d0
+         0.00    0.0      0.20    0.4       -  D3D12Core.dll+0x68360
+         0.20    0.4      0.20    0.4      18  win32u!NtGdiDdDDIFreeGpuVirtualAddress
+         0.00    0.0      0.18    0.4      40  windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::Reset<ref$<windows::Win32::Graphics...::Graphics::Direct3D12::ID3D12PipelineState> > > >
+         0.00    0.0      0.18    0.4       3  D3D12Core.dll+0x207dc0
+         0.00    0.0      0.13    0.3       -  D3D12Core.dll+0x87b90
+         0.00    0.0      0.11    0.2      18  nvwgf2umx.dll+0x7c2b10
+         0.00    0.0      0.11    0.2       7  nvwgf2umx.dll+0x826530
+         0.00    0.0      0.11    0.2       -  ntdll!RtlEnterCriticalSection
+         0.00    0.0      0.11    0.2      12  ntdll.dll+0x1bb30
+         0.00    0.0      0.10    0.2       5  nvwgf2umx.dll+0x7ce610
+         0.00    0.0      0.10    0.2       -  ntdll.dll+0x1a070
+  WAITS (48.3 ms a frame, 98 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+        42.83   86.7  condition variable       -                victory_gpu::host::late_helper
+         5.32   10.8  lock (ours)              -                victory_gpu::queue::lock
+         0.08    0.2  lock (critical section)  graphics driver  victory_gpu::host::HostList::reset
+         0.02    0.0  lock (critical section)  -                victory_gpu::list::recycle
+         0.01    0.0  lock (ours)              -                victory_gpu::cardmeter::begin
+         0.00    0.0  condition variable       -                victory_gpu::host::relay_wait
+         0.00    0.0  lock (critical section)  -                victory_gpu::copystat::impl$0::dealloc
+         0.00    0.0  graphics kernel          d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::Reset<ref$<windows::Win32::Graphics...::Graphics::Direct3D12::ID3D12PipelineState> > > >
+  HOTTEST LINES OF OURS (own time)
+         0.02    0.0  alloc\src\sync.rs:2834  (alloc::sync::impl$42::drop)
+         0.01    0.0  src\ptr\mod.rs:823  (core::ptr::drop_glue)
+         0.01    0.0  victory-gpu\src\cardmeter.rs:178  (victory_gpu::cardmeter::begin)
+         0.01    0.0  victory-gpu\src\queue.rs:457  (victory_gpu::queue::release_held)
+         0.01    0.0  sync\mutex\futex.rs:77  (std::sys::sync::mutex::futex::Mutex::spin)
+         0.00    0.0  windows-core-0.62.2\src\unknown.rs:44  (windows_core::unknown::impl$2::drop)
+         0.00    0.0  src\raw_vec\mod.rs:635  (alloc::raw_vec::RawVecInner::current_memory)
+         0.00    0.0  collections\btree\map.rs:208  (alloc::collections::btree::map::impl$0::drop<alloc::string::String...::SetValZST,alloc::alloc::Global>)
+         0.00    0.0  std\src\time.rs:285  (std::time::Instant::now)
+         0.00    0.0  src\sync\atomic.rs:3890  (core::sync::atomic::atomic_load)
+         0.00    0.0  Graphics\Direct3D12\mod.rs:8135  (windows::Win32::Graphics::Direct3D12::ID3D12CommandAllocator::Reset)
+         0.00    0.0  Graphics\Direct3D12\mod.rs:12149  (windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList::R...t3D12::ID3D12PipelineState> > > >)
+         0.00    0.0  src\sync\once_lock.rs:156  (std::sync::once_lock::OnceLock::get)
+         0.00    0.0  src\sync\atomic.rs:3940  (core::sync::atomic::atomic_sub)
+         0.00    0.0  src\vec\mod.rs:4303  (alloc::vec::impl$26::drop)
+         0.00    0.0  src\vec\drain.rs:180  (alloc::vec::drain::impl$7::drop::impl$0::drop)
+         0.00    0.0  victory-gpu\src\host.rs:1709  (victory_gpu::host::Counted::used)
+         0.00    0.0  src\ptr\mod.rs:823  (core::ptr::drop_glue<victory_gpu::host::Deferred>)
+         0.00    0.0  sync\rwlock\futex.rs:97  (std::sys::sync::rwlock::futex::RwLock::read)
+         0.00    0.0  thread_local\native\mod.rs:103  (std::hash::random::impl$0::new::KEYS::constant$0::closure$1::__RUST_STD_INTERNAL_VAL)
+         0.00    0.0  src\mem\mod.rs:967  (core::mem::replace)
+         0.00    0.0  iter\traits\accum.rs:55  (core::iter::traits::accum::impl$48::sum::closure$0)
+         0.00    0.0  windows-core-0.62.2\src\unknown.rs:34  (windows_core::unknown::impl$1::clone)
+         0.00    0.0  src\ptr\mod.rs:823  (core::ptr::drop_glue<enum2$<victory_gpu::host::Step> >)
+         0.00    0.0  src\ptr\const_ptr.rs:872  (core::ptr::const_ptr::impl$0::add)
+  STACKS (the 12 heaviest of 200, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+        42.80   86.7  ... core::ops::function::FnOnce::call_once > victory_gpu::host::late_helper > std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         5.32   10.8  ... victory_gpu::queue::release_held_now > victory_gpu::queue::lock > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.17    0.3  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d01b0 > D3D12Core.dll+0x12880 > D3D12Core.dll+0x129e4 > win32u!NtGdiDdDDIDestroyAllocation2
+         0.17    0.3  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d06e0 > D3D12Core.dll+0x682d0 > D3D12Core.dll+0x68360 > win32u!NtGdiDdDDIFreeGpuVirtualAddress
+         0.10    0.2  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d01b0 > D3D12Core.dll+0x12880 > D3D12Core.dll+0x129e4 > win32u!NtGdiDdDDIDestroyAllocation2
+         0.06    0.1  ... D3D12Core.dll+0x44120 > nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > ntdll!RtlEnterCriticalSection > ntdll.dll+0x1bb30 > ntdll.dll+0x1a070 > ntdll!ZwWaitForAlertByThreadId
+         0.05    0.1  ... nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x24d920 > nvwgf2umx.dll+0x2cf130 > D3D12Core.dll+0x10e00 > D3D12Core.dll+0x10e90 > win32u!NtGdiDdDDIUnlock2
+         0.05    0.1  ... std::sys::backtrace::__rust_begin_short_...oid (*)(),tuple$<> > > core::ops::function::FnOnce::call_once > victory_gpu::host::late_helper > std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress
+         0.03    0.1  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d01b0 > D3D12Core.dll+0x12880 > D3D12Core.dll+0x129e4 > win32u!NtGdiDdDDIDestroyAllocation2
+         0.03    0.1  ... nvwgf2umx.dll+0x7f9510 > nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x2d06e0 > D3D12Core.dll+0x682d0 > D3D12Core.dll+0x68360 > win32u!NtGdiDdDDIFreeGpuVirtualAddress
+         0.03    0.1  ... std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.02    0.0  ... nvwgf2umx.dll+0x230120 > nvwgf2umx.dll+0x213bb0 > nvwgf2umx.dll+0x2a26a0 > nvwgf2umx.dll+0x248ad0 > nvwgf2umx.dll+0x248db0 > nvwgf2umx.dll+0x24d920 > nvwgf2umx.dll+0x2cf130 > D3D12Core.dll+0x10e00 > D3D12Core.dll+0x10e90 > win32u!NtGdiDdDDIUnlock2
+
+=== PIPELINE WORKERS (victory-pipelines-N) ===  12 threads: 592.7 ms a frame, on a processor 141.4 (24 %), waiting 361.2 (61 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                  124.31   21.0    513.66   86.7    592.21   99.9
+    graphics driver        52.97    8.9     62.72   10.6     75.03   12.7
+    d3d12 / dxgi            0.28    0.0     16.32    2.8     78.83   13.3
+    ntdll + kernel        413.77   69.8      0.00    0.0    413.77   69.8
+    title                   0.00    0.0      0.00    0.0      0.00    0.0
+    other                   1.37    0.2      0.00    0.0      1.53    0.3
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+       361.18   60.9    361.18   60.9       1  ntdll!ZwWaitForAlertByThreadId
+        19.44    3.3     19.44    3.3      64  core::core_arch::x86::sse2::_mm_movemask_epi8
+        17.22    2.9    356.85   60.2       0  ntdll!RtlWaitOnAddress
+        12.80    2.2     12.80    2.2      58  core::ptr::non_null::NonNull::add
+        11.22    1.9     11.46    1.9      66  ntdll.dll+0x55ad0
+        10.81    1.8     10.83    1.8      67  core::tuple::impl$20::eq
+         7.74    1.3      7.74    1.3      66  core::sync::atomic::atomic_add
+         6.98    1.2      7.00    1.2      67  core::ptr::copy_nonoverlapping
+         6.16    1.0      6.16    1.0      66  core::ptr::write
+         5.28    0.9      9.78    1.7      68  ntdll!RtlFreeHeap
+         4.96    0.8     25.45    4.3      70  hashbrown::map::HashMap::insert<tuple$<u32,victory_shader::structure::Bool,victory_shader::structure...ctory_shader::structure::Fx>,alloc::alloc::Global>
+         3.62    0.6      3.70    0.6      58  alloc::vec::Vec::as_slice
+         2.83    0.5      2.83    0.5      67  hashbrown::raw::RawTableInner::find_insert_index_in_group
+         2.70    0.5      2.70    0.5      39  ntdll!NtWriteFile
+         2.55    0.4      2.55    0.4      70  core::sync::atomic::atomic_sub
+         2.35    0.4      3.96    0.7      67  core::hash::sip::impl$5::write<core::hash::sip::Sip13Rounds>
+         2.33    0.4      6.30    1.1      66  nvwgf2umx.dll+0x92d220
+         2.31    0.4     16.55    2.8      67  ntdll.dll+0x553d0
+         2.16    0.4      2.16    0.4      68  nvwgf2umx.dll+0x122dc30
+         2.10    0.4      2.10    0.4      70  ntdll!NtFreeVirtualMemory
+         2.05    0.3      2.17    0.4      71  std::sys::alloc::windows::impl$0::dealloc
+         1.99    0.3      1.99    0.3      35  ntdll!NtCreateFile
+         1.94    0.3      1.94    0.3      55  ntdll!NtFlushBuffersFile
+         1.77    0.3      2.54    0.4      65  nvwgf2umx.dll+0x1201850
+         1.74    0.3      1.74    0.3      72  victory_gpu::copystat::big
+         1.70    0.3     19.34    3.3      70  core::ops::function::impls::impl$3::call_mut<tuple$<tuple$<>,ref$<victory_shader::ir::Inst> >,core::...it::lower::impl$0::computed_with::closure_env$1> >
+         1.38    0.2      1.75    0.3      64  nvwgf2umx.dll+0x122d8d0
+         1.36    0.2      1.36    0.2      26  ntdll!NtReadFile
+         1.35    0.2      2.73    0.5      66  nvwgf2umx.dll+0x122dd10
+         1.30    0.2     13.14    2.2      67  victory_shader::emit::bitcode::Module::merge
+         1.30    0.2      1.30    0.2      31  ntdll!NtSetInformationFile
+         1.22    0.2      1.22    0.2      64  nvwgf2umx.dll+0x1286770
+         1.20    0.2     59.26   10.0      70  victory_shader::structure::Bools::ite
+         1.18    0.2     27.65    4.7      70  std::collections::hash::map::HashMap::insert
+         1.12    0.2      3.23    0.5      64  victory_shader::ir::rename
+         1.09    0.2      1.09    0.2      69  core::intrinsics::unlikely
+         0.97    0.2      0.97    0.2      45  nvwgf2umx.dll+0xfbf400
+         0.97    0.2      0.98    0.2      67  nvwgf2umx.dll+0x9d0470
+         0.96    0.2      2.72    0.5      69  nvwgf2umx.dll+0x11de060
+         0.92    0.2      0.92    0.2      66  core::cmp::Ord::min
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.00    0.0    588.66   99.3       -  victory_gpu::pipeline::make::workers::closure$0::closure$3
+       361.18   60.9    361.18   60.9       1  ntdll!ZwWaitForAlertByThreadId
+         0.00    0.0    356.85   60.2       -  KERNELBASE!WaitOnAddress
+        17.22    2.9    356.85   60.2       0  ntdll!RtlWaitOnAddress
+         0.00    0.0    340.45   57.4       -  victory_gpu::pipeline::make::next
+         0.00    0.0    249.55   42.1      59  victory_gpu::pipeline::host::HostPipeline::new
+         0.00    0.0    248.94   42.0       -  victory_gpu::pipeline::make::impl$2::make::closure$0
+         0.00    0.0    247.22   41.7       -  victory_gpu::pipeline::make::Pending::make
+         0.00    0.0    157.18   26.5      17  victory_gpu::pipeline::Shader::translated
+         0.01    0.0    156.11   26.3       1  victory_gpu::pipeline::impl$1::translated::closure$0
+         0.09    0.0    153.97   26.0      69  victory_gpu::pipeline::translate
+         0.00    0.0    152.76   25.8       3  victory_gpu::shader_cache::host_shader
+         0.00    0.0    152.72   25.8       -  victory_gpu::shader_cache::cached
+         0.00    0.0    152.63   25.8       -  victory_pipeline::cache::Cache::get_or_convert
+         0.00    0.0    148.64   25.1       -  victory_gpu::shader_cache::impl$0::convert<victory_gpu::shader_cache::host_shader::closure_env$0>
+         0.00    0.0    148.62   25.1       -  victory_shader::emit::translate_plain
+         0.00    0.0    148.60   25.1       -  victory_shader::emit::translate
+         0.00    0.0     75.34   12.7      96  D3D12Core.dll+0x22564
+         0.00    0.0     73.87   12.5       -  D3D12Core.dll+0x7124
+         0.00    0.0     73.86   12.5       -  D3D12Core.dll+0x3630
+         0.01    0.0     73.86   12.5     100  d3d12.dll+0x1590
+         0.00    0.0     73.85   12.5       -  D3D12Core.dll+0x3560
+         0.00    0.0     72.60   12.2      26  nvwgf2umx.dll+0x675130
+         0.00    0.0     72.59   12.2      64  nvwgf2umx.dll+0x4f4b10
+         0.00    0.0     72.56   12.2       -  D3D12Core.dll+0xbb9c
+         0.00    0.0     72.56   12.2       -  D3D12Core.dll+0xc278
+         0.00    0.0     72.53   12.2       4  D3D12Core.dll+0x27610
+         0.00    0.0     72.50   12.2      42  nvwgf2umx.dll+0x7d57e0
+         0.00    0.0     72.40   12.2       -  D3D12Core.dll+0x6f84
+         0.00    0.0     70.72   11.9     100  victory_shader::emit::emit
+         0.00    0.0     68.59   11.6       -  nvwgf2umx.dll+0xc7feb0
+         0.00    0.0     67.72   11.4       -  victory_shader::emit::emit_program
+         0.00    0.0     67.72   11.4      97  victory_shader::emit::lower::lower
+         0.48    0.1     66.59   11.2      70  victory_shader::emit::lower::Lower::run
+         0.00    0.0     65.93   11.1       -  victory_shader::structure::structure_wide
+         0.00    0.0     65.71   11.1       -  victory_shader::structure::structure
+         1.20    0.2     59.26   10.0      70  victory_shader::structure::Bools::ite
+         0.00    0.0     49.39    8.3       -  nvwgf2umx.dll+0xc7f550
+         0.22    0.0     49.13    8.3      69  victory_shader::emit::lower::Lower::inst
+         0.00    0.0     45.34    7.6       -  victory_gpu::pipeline::library::pipeline<victory_gpu::pipeline::host::impl$3::new::closure_env$4,vic...y_gpu::pipeline::host::impl$3::new::closure_env$5>
+  WAITS (361.2 ms a frame, 61 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+       323.23   54.5  condition variable       -                victory_gpu::pipeline::make::next
+        13.05    2.2  lock (ours)              -                victory_gpu::pipeline::library::same_name
+         4.70    0.8  lock (SRW)               d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadGraphicsPipeline
+         4.01    0.7  lock (SRW)               d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadComputePipeline
+         3.23    0.5  lock (SRW)               graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadComputePipeline
+         2.57    0.4  lock (SRW)               d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary1::LoadPipeline
+         2.15    0.4  lock (SRW)               graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadGraphicsPipeline
+         1.91    0.3  lock (ours)              -                tracing_subscriber::fmt::fmt_layer::impl$12::on_event::closure$0
+         1.44    0.2  lock (ours)              -                victory_gpu::pipeline::Shader::translated
+         1.01    0.2  lock (critical section)  -                victory_gpu::copystat::impl$0::alloc
+         0.93    0.2  lock (critical section)  -                victory_gpu::copystat::impl$0::realloc
+         0.72    0.1  lock (SRW)               d3d12 / dxgi     victory_gpu::pipeline::library::pipeline<victory_gpu::pipeline::host::stream_pipeline::closure_env$0...e::host::graphics_depth_bounds_pipeline::Stream> >
+         0.47    0.1  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadComputePipeline
+         0.32    0.1  lock (critical section)  -                hashbrown::raw::RawTableInner::free_buckets
+         0.25    0.0  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadGraphicsPipeline
+         0.25    0.0  lock (critical section)  -                victory_shader::emit::bitcode::Module::merge
+         0.15    0.0  lock (SRW)               d3d12 / dxgi     victory_gpu::pipeline::library::pipeline<victory_gpu::pipeline::host::impl$3::new::closure$12::closu...ine::host::impl$3::new::closure$12::closure_env$1>
+         0.14    0.0  lock (critical section)  -                victory_shader::emit::translate_plain
+         0.06    0.0  lock (critical section)  -                victory_shader::structure::Lanes::paths
+         0.05    0.0  lock (critical section)  -                victory_shader::emit::emit
+         0.05    0.0  lock (critical section)  -                victory_shader::emit::shader::Shader::finish
+         0.05    0.0  lock (critical section)  -                victory_shader::ir::build
+         0.04    0.0  lock (critical section)  graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary1::LoadPipeline
+         0.04    0.0  lock (critical section)  -                victory_shader::emit::lower::Lower::run
+         0.04    0.0  lock (SRW)               d3d12 / dxgi     windows::Win32::Graphics::Direct3D12::ID3D12Device2::CreatePipelineState
+         0.03    0.0  lock (critical section)  graphics driver  [no function of ours or the title's]
+         0.03    0.0  lock (critical section)  -                victory_shader::ir::rename
+         0.02    0.0  lock (critical section)  other            [no function of ours or the title's]
+         0.02    0.0  lock (ours)              graphics driver  windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary::LoadGraphicsPipeline
+         0.02    0.0  lock (critical section)  -                victory_pipeline::cache::Cache::get_or_convert
+  HOTTEST LINES OF OURS (own time)
+        19.44    3.3  src\x86\sse2.rs:1621  (core::core_arch::x86::sse2::_mm_movemask_epi8)
+        12.80    2.2  src\ptr\non_null.rs:614  (core::ptr::non_null::NonNull::add)
+        10.81    1.8  core\src\tuple.rs:31  (core::tuple::impl$20::eq)
+         7.74    1.3  src\sync\atomic.rs:3923  (core::sync::atomic::atomic_add)
+         6.98    1.2  src\ptr\mod.rs:549  (core::ptr::copy_nonoverlapping)
+         6.16    1.0  src\ptr\mod.rs:1939  (core::ptr::write)
+         4.38    0.7  hashbrown-0.17.1\src\map.rs:1806  (hashbrown::map::HashMap::insert<tuple$<u32,victory_shader::structu...ucture::Fx>,alloc::alloc::Global>)
+         3.62    0.6  src\vec\mod.rs:1873  (alloc::vec::Vec::as_slice)
+         2.71    0.5  hashbrown-0.17.1\src\raw.rs:1749  (hashbrown::raw::RawTableInner::find_insert_index_in_group)
+         2.55    0.4  src\sync\atomic.rs:3940  (core::sync::atomic::atomic_sub)
+         1.93    0.3  sys\alloc\windows.rs:182  (std::sys::alloc::windows::impl$0::dealloc)
+         1.74    0.3  victory-gpu\src\copystat.rs:318  (victory_gpu::copystat::big)
+         1.18    0.2  collections\hash\map.rs:1334  (std::collections::hash::map::HashMap::insert)
+         1.09    0.2  src\intrinsics\mod.rs:459  (core::intrinsics::unlikely)
+         0.97    0.2  src\ops\function.rs:297  (core::ops::function::impls::impl$3::call_mut<tuple$<tuple$<>,ref$<...::computed_with::closure_env$1> >)
+         0.92    0.2  core\src\cmp.rs:1078  (core::cmp::Ord::min)
+         0.82    0.1  src\control\bitmask.rs:40  (hashbrown::control::bitmask::BitMask::lowest_set_bit)
+         0.70    0.1  src\ops\function.rs:299  (core::ops::function::impls::impl$3::call_mut<tuple$<tuple$<>,ref$<...::computed_with::closure_env$1> >)
+         0.68    0.1  src\intrinsics\mod.rs:2037  (core::intrinsics::rotate_left)
+         0.67    0.1  src\hash\mod.rs:895  (core::hash::impls::impl$24::hash)
+         0.66    0.1  victory-shader\src\structure.rs:196  (victory_shader::structure::Bools::ite)
+         0.61    0.1  src\hash\sip.rs:256  (core::hash::sip::impl$5::write<core::hash::sip::Sip13Rounds>)
+         0.59    0.1  hashbrown-0.17.1\src\map.rs:1822  (hashbrown::map::HashMap::insert<tuple$<u32,victory_shader::structu...ucture::Fx>,alloc::alloc::Global>)
+         0.57    0.1  hashbrown-0.17.1\src\raw.rs:2452  (hashbrown::raw::RawTableInner::probe_seq)
+         0.55    0.1  emit\bitcode\opt.rs:91  (victory_shader::emit::bitcode::opt::impl$12::eq)
+  STACKS (the 12 heaviest of 27309, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+       323.23   54.5  ... victory_gpu::pipeline::make::workers::closure$0::closure$3 > victory_gpu::pipeline::make::next > std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+        17.22    2.9  ... std::sys::backtrace::__rust_begin_short_...losure_env$3,never$> > victory_gpu::pipeline::make::workers::closure$0::closure$3 > victory_gpu::pipeline::make::next > std::sync::poison::condvar::Condvar::wait > std::sys::sync::condvar::futex::Condvar::wait > std::sys::sync::condvar::futex::Condvar:...ait_optional_timeout > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress
+        12.49    2.1  ... victory_shader::emit::lower::impl$0::des...tor_data::closure$16 > core::option::Option::is_some_and > victory_shader::emit::lower::impl$0::des...losure$16::closure$0 > victory_shader::emit::lower::Lower::computed_with > core::ops::function::impls::impl$3::call...th::closure_env$1> > > core::iter::traits::iterator::Iterator::...ny::check::closure$0 > victory_shader::emit::lower::impl$0::com...uted_with::closure$1 > core::slice::iter::impl$171::any > core::slice::iter::impl$171::next > core::ptr::non_null::NonNull::add
+         6.76    1.1  ... victory_gpu::pipeline::library::pipeline..._pipeline::Stream> > > victory_gpu::pipeline::library::same_name > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         6.08    1.0  ... victory_shader::emit::lower::lower > victory_shader::emit::lower::Lower::run > victory_shader::emit::lower::Lower::inst > victory_shader::emit::lower::Lower::smem > victory_shader::emit::lower::impl$0::des...ptor_data::closure$2 > victory_shader::resource::Source::leaves > victory_gpu::copystat::impl$0::alloc > victory_gpu::copystat::own > core::sync::atomic::Atomic::fetch_add > core::sync::atomic::atomic_add
+         5.39    0.9  ... victory_shader::emit::lower::Lower::inst > victory_shader::emit::lower::Lower::smem > victory_shader::emit::lower::impl$0::des...ptor_data::closure$2 > victory_shader::resource::Source::leaves > victory_gpu::copystat::impl$0::alloc > std::sys::alloc::windows::impl$0::alloc > std::sys::alloc::windows::allocate > ntdll!RtlAllocateHeap > ntdll.dll+0x553d0 > ntdll.dll+0x55ad0
+         4.21    0.7  ... victory_gpu::pipeline::library::pipeline...:new::closure_env$5> > victory_gpu::pipeline::library::same_name > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         3.58    0.6  ... core::iter::traits::iterator::Iterator::...ny::check::closure$0 > victory_shader::emit::lower::impl$0::des...tor_data::closure$16 > core::option::Option::is_some_and > victory_shader::emit::lower::impl$0::des...losure$16::closure$0 > victory_shader::emit::lower::Lower::computed_with > core::ops::function::impls::impl$3::call...th::closure_env$1> > > core::iter::traits::iterator::Iterator::...ny::check::closure$0 > victory_shader::emit::lower::impl$0::com...uted_with::closure$1 > alloc::vec::impl$9::deref > alloc::vec::Vec::as_slice
+         3.23    0.5  ... D3D12Core.dll+0xbb9c > D3D12Core.dll+0xc278 > nvwgf2umx.dll+0x89c8f0 > nvwgf2umx.dll+0x675130 > nvwgf2umx.dll+0x4f4b10 > nvwgf2umx.dll+0x7d57e0 > nvwgf2umx.dll+0xc7b5d0 > ntdll!RtlAcquireSRWLockExclusive > ntdll.dll+0x61ce0 > ntdll!ZwWaitForAlertByThreadId
+         2.30    0.4  ... victory_shader::emit::translate > victory_shader::emit::translate_plain > victory_shader::emit::emit > victory_shader::emit::emit_program > victory_shader::emit::lower::lower > victory_shader::emit::lower::Lower::run > victory_shader::emit::lower::Lower::inst > victory_shader::emit::lower::Lower::smem > victory_shader::emit::lower::impl$0::des...ptor_data::closure$2 > ntdll!RtlFreeHeap
+         2.21    0.4  ... D3D12Core.dll+0xf7cd0 > D3D12Core.dll+0x10f200 > D3D12Core.dll+0x121c10 > D3DSCache!ShaderCache_AddValue1 > D3DSCache.dll+0x16dcc > D3DSCache.dll+0x1c56c > D3DSCache.dll+0x1cb9c > ntdll!RtlAcquireSRWLockExclusive > ntdll.dll+0x61ce0 > ntdll!ZwWaitForAlertByThreadId
+         2.08    0.4  ... victory_gpu::pipeline::library::pipeline...e$12::closure_env$1> > victory_gpu::pipeline::library::same_name > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+
+=== TITLE MAIN (title-main) ===  1 thread: 49.4 ms a frame, on a processor 4.0 (8 %), waiting 44.1 (89 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                    0.09    0.2      0.13    0.3     49.37  100.0
+    graphics driver         0.00    0.0      0.00    0.0      0.00    0.0
+    d3d12 / dxgi            0.00    0.0      0.00    0.0      0.00    0.0
+    ntdll + kernel         44.47   90.0      0.00    0.0     44.47   90.0
+    title                   4.69    9.5     49.26   99.7     49.39  100.0
+    other                   0.15    0.3      0.00    0.0      0.15    0.3
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+        30.09   60.9     30.09   60.9       1  ntdll!NtWaitForSingleObject
+        13.97   28.3     13.97   28.3       6  ntdll!ZwDelayExecution
+         1.46    2.9      1.66    3.4      93  title+0x4f657a0
+         0.89    1.8      1.35    2.7      10  title+0x258b150
+         0.35    0.7      0.59    1.2      93  title+0x4da86a0
+         0.18    0.4      0.18    0.4       3  ntdll!ZwSetEvent
+         0.16    0.3      0.25    0.5       9  title+0x258be00
+         0.15    0.3      0.23    0.5      94  title+0x4f65820
+         0.12    0.2      0.20    0.4      95  title+0x65c0
+         0.12    0.2      0.12    0.2       2  ntdll!ZwReleaseSemaphore
+         0.11    0.2      0.11    0.2       9  title+0x5442100
+         0.10    0.2      1.45    2.9       8  title+0x9d93f0
+         0.08    0.2      0.12    0.2       9  title+0x4d9df60
+         0.08    0.2      0.08    0.2      10  VCRUNTIME140.dll+0x1e580
+         0.08    0.2      0.08    0.2      93  victory_hle::modules::dstorage::status_result
+         0.07    0.1      0.07    0.1      72  ntdll!NtReadFile
+         0.06    0.1      0.06    0.1      10  title+0x4db64d0
+         0.04    0.1      0.05    0.1      13  title+0x9dcac0
+         0.04    0.1      0.04    0.1      96  title+0x4da86d0
+         0.03    0.1      0.03    0.1      10  VCRUNTIME140.dll+0x1bc50
+         0.03    0.1      0.03    0.1      26  ntdll!NtCreateFile
+         0.03    0.1      0.05    0.1      91  title+0x118360
+         0.03    0.1      0.08    0.2      92  title+0x23caff0
+         0.03    0.1      0.04    0.1      92  title+0x54b85a0
+         0.02    0.0      0.02    0.0      10  title+0x4f82ed0
+         0.02    0.0      0.04    0.1      96  title+0x3e5cb50
+         0.02    0.0      0.02    0.0      11  title+0x9dafb0
+         0.02    0.0      0.03    0.1      90  title+0x5520ac0
+         0.02    0.0      0.02    0.0       9  title+0x55ab380
+         0.02    0.0      0.02    0.0      86  title+0x2226c60
+         0.02    0.0      0.03    0.1      61  title+0x4feae90
+         0.02    0.0      0.02    0.0      94  title+0x4db6610
+         0.02    0.0      0.02    0.0      88  title+0x4dac530
+         0.01    0.0      0.01    0.0      11  title+0x4d9e0c0
+         0.01    0.0      0.01    0.0      71  title+0x51c93b0
+         0.01    0.0      0.01    0.0      76  title+0x4e4f4f0
+         0.01    0.0      0.02    0.0      89  title+0x4da2640
+         0.01    0.0      0.01    0.0      11  title+0xfd6e0
+         0.01    0.0      0.02    0.0      84  title+0xe8f70
+         0.01    0.0      0.01    0.0       3  title+0x4e53ef0
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.00    0.0     49.37  100.0       -  title+0x53ebea0
+         0.00    0.0     49.37  100.0       -  title+0x53ebfe0
+         0.00    0.0     49.37  100.0       -  title+0x5a91bd0
+         0.00    0.0     49.37  100.0       -  title+0x1d109b0
+         0.00    0.0     49.37  100.0       -  title+0x661e0
+         0.00    0.0     49.37  100.0       -  victory_loader::windows::impl$3::spawn_main::closure$0
+         0.00    0.0     49.37  100.0       -  title+0x56a1d54
+         0.00    0.0     35.39   71.6       -  title+0x812620
+         0.00    0.0     30.09   60.9       0  KERNELBASE!WaitForSingleObjectEx
+        30.09   60.9     30.09   60.9       1  ntdll!NtWaitForSingleObject
+         0.00    0.0     23.16   46.9       5  title+0x569f0
+         0.00    0.0     22.93   46.4       -  title+0x23cf6a0
+         0.00    0.0     13.97   28.3       -  KERNELBASE!SleepEx
+         0.00    0.0     13.97   28.3      14  ntdll!RtlDelayExecution
+        13.97   28.3     13.97   28.3       6  ntdll!ZwDelayExecution
+         0.00    0.0     12.45   25.2       -  title+0x21b6ca0
+         0.00    0.0     11.77   23.8       -  title+0x81afb0
+         0.00    0.0     11.77   23.8       -  title+0x1d83960
+         0.00    0.0     11.21   22.7       6  title+0x54267a0
+         0.00    0.0     10.84   21.9       7  title+0x1e10090
+         0.00    0.0     10.83   21.9       -  title+0x1c82b20
+         0.00    0.0      9.82   19.9      58  title+0x2225870
+         0.00    0.0      9.16   18.5       -  title+0x21b7530
+         0.00    0.0      9.13   18.5       -  title+0x21b7680
+         0.00    0.0      8.24   16.7       2  title+0x2afe490
+         0.00    0.0      8.24   16.7       -  title+0x21b77c0
+         0.00    0.0      7.10   14.4       -  title+0x1d0ca90
+         0.00    0.0      7.10   14.4       -  title+0x275f870
+         0.00    0.0      5.89   11.9       -  title+0x6180
+         0.00    0.0      5.89   11.9       -  title+0x4e7f340
+         0.00    0.0      5.86   11.9       -  title+0x2756de0
+         0.00    0.0      5.86   11.9       -  title+0x2756e90
+         0.00    0.0      5.86   11.9       -  title+0x2756f00
+         0.00    0.0      5.67   11.5       -  title+0x2757540
+         0.00    0.0      4.91    9.9       -  title+0x2756d90
+         0.00    0.0      4.87    9.9       -  title+0x275b420
+         0.00    0.0      4.10    8.3       -  title+0x5098940
+         0.01    0.0      4.04    8.2      34  title+0xb5a5d0
+         0.00    0.0      4.03    8.2       -  title+0xf9fbd0
+         0.00    0.0      4.02    8.1       -  title+0x1d655d0
+  WAITS (44.1 ms a frame, 89 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+        30.09   60.9  event or handle          title            victory_loader::windows::impl$3::spawn_main::closure$0
+        13.96   28.3  sleep                    title            victory_loader::windows::impl$3::spawn_main::closure$0
+         0.01    0.0  sleep                    -                title+0x1e10090
+         0.00    0.0  event or handle          -                title+0x569f0
+         0.00    0.0  lock (ours)              -                tracing_subscriber::fmt::fmt_layer::impl$12::on_event::closure$0
+         0.00    0.0  lock (ours)              -                victory_gpu::watch::guards
+  HOTTEST LINES OF OURS (own time)
+         0.08    0.2  src\modules\dstorage.rs:290  (victory_hle::modules::dstorage::status_result)
+         0.01    0.0  src\modules\dstorage.rs:298  (victory_hle::modules::dstorage::is_complete)
+         0.00    0.0  src\modules\dstorage.rs:297  (victory_hle::modules::dstorage::is_complete)
+  STACKS (the 12 heaviest of 1560, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+        17.23   34.9  ... title+0x5a91bd0 > title+0x1d109b0 > title+0x661e0 > title+0x53ebea0 > title+0x53ebfe0 > title+0x812620 > title+0x23cf6a0 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         4.64    9.4  ... title+0x5a91bd0 > title+0x1d109b0 > title+0x661e0 > title+0x53ebea0 > title+0x53ebfe0 > title+0x812620 > title+0x23cf6a0 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         1.83    3.7  ... title+0x1d109b0 > title+0x661e0 > title+0x53ebea0 > title+0x53ebfe0 > title+0x81afb0 > title+0x1d83960 > title+0x21b7070 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         1.48    3.0  ... title+0x2756d90 > title+0x2756de0 > title+0x2756e90 > title+0x2756f00 > title+0x2757540 > title+0x1c82b20 > title+0x1e10090 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         1.33    2.7  ... title+0x1d109b0 > title+0x661e0 > title+0x53ebea0 > title+0x53ebfe0 > title+0x81b270 > title+0x21b8960 > title+0x21b8bd0 > title+0x5098940 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.97    2.0  ... title+0x21b7530 > title+0x21b7680 > title+0x1d0ca90 > title+0x275f870 > title+0x23d83b0 > title+0x1c82b20 > title+0x1e10090 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         0.97    2.0  ... title+0x1d83960 > title+0x21b7530 > title+0x21b7680 > title+0x1d0ca90 > title+0x275f870 > title+0x275b420 > title+0x275b000 > title+0x2a89a70 > title+0x28cda50 > title+0x4f657a0
+         0.93    1.9  ... title+0x54267a0 > title+0x2afe490 > title+0x21b77c0 > title+0x2225870 > title+0x5afbc00 > title+0x1c82b20 > title+0x1e10090 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         0.83    1.7  ... title+0x32b5e50 > title+0x19f4070 > title+0x1d655d0 > title+0xb5a5d0 > title+0xf9fbd0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.75    1.5  ... title+0x2756d90 > title+0x2756de0 > title+0x2756e90 > title+0x2756f00 > title+0x2757540 > title+0x1c82b20 > title+0x1e10090 > KERNELBASE!SleepEx > ntdll!RtlDelayExecution > ntdll!ZwDelayExecution
+         0.75    1.5  ... title+0x5c56150 > title+0x19f4070 > title+0x1d655d0 > title+0xb5a5d0 > title+0xf9fbd0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.71    1.4  ... title+0x5766d30 > title+0x19f4070 > title+0x1d655d0 > title+0xb5a5d0 > title+0xf9fbd0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+
+=== OTHER BUSY THREADS (the busiest threads with none of the roles above) ===  6 threads: 293.6 ms a frame, on a processor 10.3 (3 %), waiting 266.8 (91 %)
+  BY MODULE (own: the innermost frame's; for: system time given to the nearest caller that is ours, the driver's, Direct3D's or the title's; with: anywhere on the stack above the thread's start)
+                             own      %       for      %      with      %
+    ours                    2.90    1.0      5.76    2.0      5.76    2.0
+    graphics driver         0.00    0.0      0.00    0.0      0.00    0.0
+    d3d12 / dxgi            0.00    0.0      0.00    0.0      0.00    0.0
+    ntdll + kernel        269.97   92.0      0.00    0.0    270.00   92.0
+    title                  20.20    6.9    287.82   98.0    293.52  100.0
+    other                   0.51    0.2      0.00    0.0      1.94    0.7
+  FUNCTIONS BY OWN TIME (top 40)
+          own      %      with      % on cpu%  function
+       264.12   90.0    264.12   90.0       2  ntdll!NtWaitForSingleObject
+         4.27    1.5      4.27    1.5       0  title+0x4ed8240
+         4.27    1.5      4.27    1.5       0  title+0x51cdc90
+         2.71    0.9      2.71    0.9       0  alloc::vec::impl$28::fmt<alloc::string::String,alloc::alloc::Global>
+         2.54    0.9      2.54    0.9       8  ntdll!NtReadFile
+         2.45    0.8      2.45    0.8      26  ntdll!ZwWaitForAlertByThreadId
+         0.52    0.2      1.01    0.3       3  title+0x4e66e10
+         0.36    0.1      0.36    0.1       1  title+0x5563be0
+         0.35    0.1      1.64    0.6      33  VCRUNTIME140.dll+0x1c010
+         0.32    0.1      0.43    0.1       1  title+0x2dab0
+         0.32    0.1      0.33    0.1       0  title+0x4e4be50
+         0.30    0.1     13.53    4.6      17  title+0x4b40
+         0.26    0.1      1.26    0.4      49  title+0x35a3b80
+         0.23    0.1      0.23    0.1      13  title+0x4da33f0
+         0.20    0.1      0.20    0.1       6  ntdll!ZwDelayExecution
+         0.19    0.1      0.19    0.1       0  title+0x5085460
+         0.18    0.1      0.18    0.1       0  title+0xb1bb10
+         0.18    0.1      0.18    0.1       0  title+0x4f3da30
+         0.18    0.1      0.18    0.1      35  ntdll!ZwSetEvent
+         0.16    0.1      0.18    0.1      19  title+0x2157654
+         0.15    0.1      0.28    0.1       9  title+0x4da91d0
+         0.13    0.0      0.13    0.0       1  title+0x4bd60
+         0.10    0.0      0.10    0.0       1  title+0x4e67210
+         0.10    0.0      0.32    0.1      42  title+0x96f50
+         0.10    0.0      0.22    0.1      72  title+0x4f657a0
+         0.10    0.0      0.10    0.0      29  ntdll!NtProtectVirtualMemory
+         0.10    0.0      1.63    0.6      36  title+0x4eea9a0
+         0.10    0.0      0.11    0.0       5  title+0x4e296b0
+         0.08    0.0      0.09    0.0      35  title+0x4da2450
+         0.08    0.0    274.34   93.4       7  title+0x221c1f0
+         0.08    0.0      0.08    0.0      42  ntdll!NtQueryVirtualMemory
+         0.08    0.0      0.09    0.0       7  title+0x740520
+         0.07    0.0      0.07    0.0       4  title+0x4dd9c90
+         0.07    0.0      0.31    0.1      39  title+0x258b150
+         0.06    0.0      0.08    0.0      41  title+0x4e94350
+         0.06    0.0      0.06    0.0      83  title+0x5e0540
+         0.06    0.0      0.06    0.0      38  title+0x50705f0
+         0.06    0.0      0.06    0.0      10  ntdll.dll+0x55ad0
+         0.05    0.0      0.05    0.0      27  ntdll!NtAlertThreadByThreadIdEx
+         0.05    0.0      0.18    0.1      48  title+0x4f2ab60
+  FUNCTIONS WITH WHAT THEY CALL (top 40; without the thread's start and the language's runtime)
+          own      %      with      % on cpu%  function
+         0.08    0.0    274.34   93.4       7  title+0x221c1f0
+         0.00    0.0    274.33   93.4       -  title+0x2215ea0
+         0.00    0.0    264.12   90.0      27  KERNELBASE!WaitForSingleObjectEx
+       264.12   90.0    264.12   90.0       2  ntdll!NtWaitForSingleObject
+         0.00    0.0     18.73    6.4       -  [frames not kept]
+         0.00    0.0     18.61    6.3       7  title+0x2479760
+         0.00    0.0     15.77    5.4      18  title+0x86f8e0
+         0.00    0.0     15.75    5.4       7  title+0x86f090
+         0.00    0.0     14.37    4.9       -  title+0x569f0
+         0.00    0.0     14.32    4.9       7  title+0x6180
+         0.00    0.0     14.32    4.9      27  title+0x4e7f340
+         0.30    0.1     13.53    4.6      17  title+0x4b40
+         0.00    0.0     13.22    4.5      17  title+0xa7c340
+         0.00    0.0      8.58    2.9      59  title+0x5247960
+         0.00    0.0      8.58    2.9      22  title+0x2677460
+         0.02    0.0      4.97    1.7      15  title+0x2570310
+         0.01    0.0      4.44    1.5      34  title+0x63cd0
+         0.00    0.0      4.29    1.5       -  title+0x52488f0
+         0.00    0.0      4.28    1.5       -  title+0x3d5cf0
+         0.00    0.0      4.28    1.5       -  title+0x30b630
+         0.00    0.0      4.28    1.5       -  title+0x30b680
+         0.00    0.0      4.27    1.5       -  title+0x258e410
+         0.00    0.0      4.27    1.5      72  title+0x2677550
+         0.00    0.0      4.27    1.5       -  title+0x30b6b0
+         0.00    0.0      4.27    1.5       -  title+0x51cdab0
+         0.00    0.0      4.27    1.5      93  title+0x51cdbe0
+         4.27    1.5      4.27    1.5       0  title+0x4ed8240
+         0.00    0.0      4.27    1.5       -  title+0x51cdc20
+         4.27    1.5      4.27    1.5       0  title+0x51cdc90
+         0.00    0.0      4.09    1.4      41  title+0x4eaa040
+         0.00    0.0      3.60    1.2      25  title+0x256fa70
+         0.00    0.0      2.85    1.0       -  victory_gpu::pipeline::create_stream
+         0.00    0.0      2.82    1.0       9  victory_gpu::pipeline::hand_out
+         0.00    0.0      2.81    1.0       -  victory_gpu::pipeline::make::Pending::new
+         0.00    0.0      2.80    1.0       -  victory_gpu::pipeline::host::GraphicsState::describe
+         0.03    0.0      2.74    0.9      25  ntdll!KiUserExceptionDispatcher
+         0.00    0.0      2.71    0.9       -  ntdll.dll+0xc63a0
+         0.00    0.0      2.71    0.9       -  ntdll.dll+0xc6d30
+         0.00    0.0      2.71    0.9       2  victory_gpu::watch::install::on_write
+         0.00    0.0      2.63    0.9       7  title+0xcdd930
+  WAITS (266.8 ms a frame, 91 % of the role), by the function that waited
+                   %  kind                     inside           waited in
+       249.74   85.1  event or handle          -                title+0x221c1f0
+        14.37    4.9  event or handle          -                title+0x569f0
+         2.38    0.8  lock (ours)              -                victory_gpu::watch::guards
+         0.19    0.1  sleep                    -                title+0x1e10090
+         0.07    0.0  lock (ours)              -                victory_gpu::resource::hand_out_resource
+         0.01    0.0  sleep                    -                title+0x1c82b20
+         0.00    0.0  lock (ours)              -                victory_gpu::descriptor::host::HostHeap::mirror
+         0.00    0.0  event or handle          -                title+0x5030d30
+         0.00    0.0  event or handle          -                title+0xc69310
+         0.00    0.0  event or handle          -                title+0x227e960
+         0.00    0.0  event or handle          -                title+0x289c860
+         0.00    0.0  lock (ours)              -                victory_gpu::resource::target_format
+  HOTTEST LINES OF OURS (own time)
+         2.71    0.9  src\vec\mod.rs:4322  (alloc::vec::impl$28::fmt<alloc::string::String,alloc::alloc::Global>)
+         0.01    0.0  collections\btree\search.rs:225  (alloc::collections::btree::node::NodeRef::find_key_index)
+         0.01    0.0  src\modules\dstorage.rs:290  (victory_hle::modules::dstorage::status_result)
+         0.01    0.0  alloc\src\string.rs:3371  (alloc::string::impl$63::write_str)
+         0.01    0.0  blake3-1.8.7\src\lib.rs:523  (blake3::ChunkState::count)
+         0.01    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2454  (_blake3_compress_in_place_avx512)
+         0.01    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:1157  (blake3_hash_many_avx512)
+         0.01    0.0  sync\mutex\futex.rs:77  (std::sys::sync::mutex::futex::Mutex::spin)
+         0.00    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2247  (blake3_hash_many_avx512)
+         0.00    0.0  alloc\src\string.rs:3374  (alloc::string::impl$63::write_str)
+         0.00    0.0  core\src\cmp.rs:2011  (core::cmp::impls::impl$59::cmp)
+         0.00    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2466  (_blake3_compress_in_place_avx512)
+         0.00    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2264  (blake3_hash_many_avx512)
+         0.00    0.0  victory-gpu\src\watch.rs:1570  (victory_gpu::watch::open_here)
+         0.00    0.0  src\fmt\mod.rs:1826  (core::fmt::Formatter::pad_integral)
+         0.00    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2451  (_blake3_compress_in_place_avx512)
+         0.00    0.0  blake3-1.8.7\c\blake3_avx512_x86-64_windows_msvc.asm:2462  (_blake3_compress_in_place_avx512)
+         0.00    0.0  src\fmt\builders.rs:132  (core::fmt::builders::DebugStruct::field)
+         0.00    0.0  slice\iter\macros.rs:180  (core::slice::iter::impl$171::next)
+         0.00    0.0  src\fmt\mod.rs:2872  (core::fmt::impl$80::fmt<windows::Win32::Graphics::Direct3D12::D3D12_RENDER_TARGET_BLEND_DESC>)
+         0.00    0.0  Graphics\Direct3D12\mod.rs:1206  (windows::Win32::Graphics::Direct3D12::impl$1430::fmt)
+         0.00    0.0  victory-gpu\src\watch.rs:1569  (victory_gpu::watch::open_here)
+         0.00    0.0  collections\btree\search.rs:276  (alloc::collections::btree::node::NodeRef::find_upper_bound_index)
+         0.00    0.0  src\fmt\mod.rs:2473  (core::fmt::Formatter::debug_struct_field2_finish)
+         0.00    0.0  victory-gpu\src\watch.rs:1542  (victory_gpu::watch::open)
+  STACKS (the 12 heaviest of 6678, their innermost 10 frames, ms a frame; all of them whole, in microseconds, in the .folded file)
+       249.74   85.1  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x221c1f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+        12.75    4.3  ... title+0x2479760 > title+0x86f090 > title+0x86f8e0 > title+0x4b40 > title+0xa7c340 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         4.27    1.5  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x221c1f0 > title+0x2677460 > title+0x5247960 > title+0x3d5cf0 > title+0x258e410 > title+0x2677550 > title+0x4ed8240
+         4.27    1.5  ... title+0x2677460 > title+0x5247960 > title+0x52488f0 > title+0x30b630 > title+0x30b680 > title+0x30b6b0 > title+0x51cdab0 > title+0x51cdbe0 > title+0x51cdc20 > title+0x51cdc90
+         2.71    0.9  ... victory_gpu::pipeline::make::Pending::new > victory_gpu::pipeline::host::GraphicsState::describe > alloc::fmt::format > core::option::Option::map_or_else > alloc::fmt::format::closure$0 > alloc::fmt::format::format_inner > core::fmt::Write::write_fmt > core::fmt::Write::write_fmt::impl$1::spec_write_fmt > core::fmt::write > alloc::vec::impl$28::fmt<alloc::string::...lloc::alloc::Global>
+         2.52    0.9  [frames not kept] > title+0x2479760 > title+0x86f090 > title+0x86f8e0 > title+0x28cf940 > title+0xcdd930 > title+0x313fc0 > title+0x314200 > KERNELBASE!ReadFile > ntdll!NtReadFile
+         0.52    0.2  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x221c1f0 > title+0x2570310 > title+0x3d77230 > title+0x4e66d30 > title+0x4e66e10
+         0.41    0.1  ... title+0x15065a0 > title+0x15069b0 > title+0x1506d90 > title+0xb5a5d0 > title+0xf9fbd0 > title+0x6180 > title+0x4e7f340 > title+0x569f0 > KERNELBASE!WaitForSingleObjectEx > ntdll!NtWaitForSingleObject
+         0.40    0.1  ... victory_gpu::watch::install::on_write > victory_gpu::watch::guards > std::sync::poison::mutex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock > std::sys::sync::mutex::futex::Mutex::lock_contended > std::sys::pal::windows::futex::futex_wait > std::sys::pal::windows::futex::wait_on_address > KERNELBASE!WaitOnAddress > ntdll!RtlWaitOnAddress > ntdll!ZwWaitForAlertByThreadId
+         0.36    0.1  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x221c1f0 > title+0x256fa70 > title+0x5563be0
+         0.32    0.1  ntdll!RtlUserThreadStart > KERNEL32!BaseThreadInitThunk > title+0x2215ea0 > title+0x221c1f0 > title+0x2570310 > title+0x27ed50 > title+0x5258bd0 > title+0x5258bf0 > title+0x411760 > title+0x2dab0
+         0.23    0.1  ... title+0x221c1f0 > title+0x256fa70 > title+0x3d772c0 > title+0x4f601f0 > title+0x4ad8d90 > title+0x4fd2f00 > title+0x126950 > title+0x4f9dd10 > title+0x4f9dd80 > title+0x4e4be50
+
+(this report took 234 ms to write; sampling stood still meanwhile)

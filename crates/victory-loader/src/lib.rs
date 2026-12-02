@@ -22,6 +22,7 @@
 //!    on, pass every thread start and end on to the attached images.
 
 #[cfg(windows)]
+pub mod allocs;
 mod console_insn;
 mod crash;
 pub mod prepare;
@@ -39,7 +40,8 @@ mod windows;
 
 #[cfg(windows)]
 pub use crash::{
-    locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
+    before_death, locate, log_crash, log_crashes_to, note_title_output, report_crashes,
+    report_unhandled,
 };
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use crash::save_on_crash;
@@ -50,7 +52,7 @@ pub use stacks::{dump_stacks, dump_stacks_on_schedule};
 #[cfg(windows)]
 pub use threads::disable_thread_calls;
 #[cfg(windows)]
-pub use thunks::{UnimplementedPolicy, unimplemented_call_count};
+pub use thunks::{UnimplementedPolicy, describe_by_thread as thread_calls, unimplemented_call_count};
 #[cfg(windows)]
 pub use windows::{
     BindReport, LoadedImage, MissingImport, WithTitleDlls, load, load_title_dll, load_title_dlls,

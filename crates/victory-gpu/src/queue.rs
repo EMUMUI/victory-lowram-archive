@@ -1031,9 +1031,11 @@ extern "system" fn release(this: This) -> u32 {
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
+    crate::watch::crumb(5);
     #[cfg(windows)]
     let started = std::time::Instant::now();
     execute_now(this, count, lists);
+    crate::watch::crumb(7);
     #[cfg(windows)]
     {
         let us = started.elapsed().as_micros() as u64;
@@ -1100,7 +1102,9 @@ fn execute_now(this: This, count: u32, lists: *const This) {
             .iter()
             .filter_map(|&l| crate::list::host_list(l))
             .collect();
+        crate::watch::crumb(6);
         host.execute(&host_lists);
+        crate::watch::crumb(7);
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.

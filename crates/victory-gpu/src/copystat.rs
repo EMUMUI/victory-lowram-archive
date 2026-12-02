@@ -312,6 +312,11 @@ fn own(size: usize, made: bool) {
 static BIG_AT: [std::sync::atomic::AtomicUsize; 64] = [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
 static BIG_BYTES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 const BIG: usize = 32 << 20;
+/// Bytes of write-combined memory by log2(size), and the first few of their
+/// addresses, so "who owns the 3-4 GB" is a measurement. See the `kind` closure.
+static WC_SIZES: [AtomicU64; 41] = [const { AtomicU64::new(0) }; 41];
+static WC_FIRST: [std::sync::atomic::AtomicUsize; 8] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 8];
 
 /// A block of [`BIG`] bytes or more was made at `at`, or released there.
 fn big(at: *mut u8, size: usize, made: bool) {
@@ -493,6 +498,47 @@ fn memory_map() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_MAP").is_none_or(|v| v != "0"))
 }
 
+/// One walk of the memory map now, on a thread of its own, whatever the
+/// every-sixth-line rule says: what `framelog` asks for when the process's
+/// private bytes jump between two frames, so the jump is answered with the
+/// kinds of allocation that grew and not just with its size. Refused while
+/// another walk is running, and by `VICTORY_MEMORY_MAP=0`.
+pub(crate) fn walk_now() {
+    static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !memory_map() || WALKING.swap(true, Relaxed) {
+        return;
+    }
+    let walk = std::thread::Builder::new().name("victory-memory-map-jump".into()).spawn(|| {
+                    crate::threadname::name_current("victory-memory-map-jump");
+        log_memory_map();
+        WALKING.store(false, Relaxed);
+    });
+    if walk.is_err() {
+        WALKING.store(false, Relaxed);
+    }
+}
+
+/// [`walk_now`], but at most once every `every_ms`.
+///
+/// For the one moment a run dies of memory: the card running out of room.
+/// From there the texture queue cannot upload, the slots it holds keep
+/// their host copies by design (`draw.rs` `TextureQueue`), and the process's
+/// private bytes climb with no frame line to show it - measured
+/// 2026-11-29 (`guard-20261129-033632`): the card had no room at 19:37:37
+/// and the process was at 20.3 GB seven seconds later, with the last frame
+/// line still saying 12.7 GB. A walk of the map at the moment the card is
+/// first refused is what says which kind of allocation that climb is made
+/// of. Throttled because a walk is 120,000 regions and half a second.
+pub(crate) fn walk_now_at_most(every_ms: u64) {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now < last.saturating_add(every_ms) || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    walk_now();
+}
+
 /// Asks which of the pages in `asked` (address, answer) are in physical
 /// memory and adds the bytes each stands for (kind, bytes) to its kind.
 fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64; 10]) {
@@ -583,6 +629,15 @@ fn log_memory_map() {
     for r in &regions {
         *whole.entry(r.0).or_default() += r.2;
     }
+    // The counters below collect for THIS map only: they used to add up across
+    // maps, so the line showed 41 GB of write-combined against a map that said
+    // 5 GB. Cleared here, before the walk.
+    for v in WC_SIZES.iter() {
+        v.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    for v in WC_FIRST.iter() {
+        v.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     let kind = |r: &Region| -> usize {
         let size = whole.get(&r.0).copied().unwrap_or(0);
         let console = r.0 < HOST;
@@ -601,6 +656,27 @@ fn log_memory_map() {
         } else if size == 4 << 20 {
             4
         } else if r.5 & PAGE_WRITECOMBINE != 0 {
+            // Where the write-combined blocks are, and how big: the ledger and
+            // the memory map disagree about 3-4 GB of them (measured
+            // 2026-12-01), so the addresses have to be looked at rather than
+            // inferred. Indexed by log2 of the size, so the shape is visible.
+            let slot = (usize::BITS - 1 - (r.2.max(1)).leading_zeros()) as usize;
+            WC_SIZES[slot.min(40)].fetch_add(r.2 as u64, std::sync::atomic::Ordering::Relaxed);
+            WC_SIZES[40].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Console addresses or host addresses: the two halves have completely
+            // different owners, so the totals are kept apart.
+            if console {
+                WC_SIZES[38].fetch_add(r.2 as u64, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                WC_SIZES[39].fetch_add(r.2 as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            if WC_FIRST.iter().filter(|v| v.load(std::sync::atomic::Ordering::Relaxed) != 0).count() < 8 {
+                for v in WC_FIRST.iter() {
+                    if v.compare_exchange(0, r.0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                        break;
+                    }
+                }
+            }
             5
         } else if size >= 1 << 20 {
             6
@@ -707,6 +783,7 @@ fn log_memory() {
     static WALKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if memory_map() && LINES.fetch_add(1, Relaxed) % 6 == 5 && !WALKING.swap(true, Relaxed) {
         let walk = std::thread::Builder::new().name("victory-memory-map".into()).spawn(|| {
+                    crate::threadname::name_current("victory-memory-map");
             log_memory_map();
             WALKING.store(false, Relaxed);
         });
@@ -781,7 +858,8 @@ fn log_memory() {
          outside buffers {:.0} MB; snapshot buffers kept: {} reserving {:.0} MB; staging of \
          textures: {} alive {:.0} MB, {} kept by their texture; host textures: {} alive {:.0} MB, \
          {} placed in title memory; made so far: {} upload buffers {:.0} MB, {} shared buffers \
-         {:.0} MB, {} card buffers {:.0} MB",
+         {:.0} MB, {} card buffers {:.0} MB; upload buffers pooled: {} held now {:.0} MB, handed \
+         out again {} times {:.0} MB",
         mb(private),
         mb(working),
         mb(free),
@@ -798,6 +876,10 @@ fn log_memory() {
         textures[0],
         mb(textures[1]),
         crate::resource::placed_textures(),
+        crate::host::pool_report().0,
+        mb(crate::host::pool_report().1),
+        crate::host::pool_report().2,
+        mb(crate::host::pool_report().3),
         made[0],
         mb(made[1]),
         made[2],
@@ -805,6 +887,118 @@ fn log_memory() {
         made[4],
         mb(made[5]),
     );
+    /* The share with no owner until now.
+     *
+     * The line above names what this layer holds — host textures, host copies of
+     * title buffers, staging. Everything else in the process was "the rest", and
+     * in a 21 GB run that rest was 10.5 GB: half the footprint with nothing
+     * saying whether it is the title's own memory (expected: a console title
+     * budgets about 13.5 GB) or a second copy this layer made of it.
+     *
+     * Counted by subtraction rather than by instrumenting every allocation path
+     * in xmem: the title reaches its pages through more than one entry
+     * (`XMemVirtualAlloc`, the 2 MiB and 64 KiB page pools), and a counter on one
+     * of them read 0 MB while the process was 20 GB. Private bytes less this
+     * layer's named holdings is what is left for the title, whatever path it
+     * took. */
+    {
+        // The write-combined blocks by size, and where the first few are. The
+        // ledger and this map disagreed about 3-4 GB of them; this is the
+        // measurement that settles it.
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut said = Vec::new();
+        for bit in 14..=37usize {
+            let bytes = WC_SIZES[bit].load(Relaxed);
+            if bytes > 0 {
+                said.push(format!("2^{}={}MB", bit, bytes >> 20));
+            }
+        }
+        let addrs: Vec<String> = WC_FIRST
+            .iter()
+            .map(|v| v.load(Relaxed))
+            .filter(|a| *a != 0)
+            .map(|a| format!("{a:#x}"))
+            .collect();
+        tracing::info!(
+            "write-combined blocks by size ({} of them): {}; console {} MB / host {} MB; first addresses: {}",
+            WC_SIZES[40].load(Relaxed),
+            if said.is_empty() { "none".to_owned() } else { said.join(" ") },
+            WC_SIZES[38].load(Relaxed) >> 20,
+            WC_SIZES[39].load(Relaxed) >> 20,
+            if addrs.is_empty() { "none".to_owned() } else { addrs.join(" ") }
+        );
+    }
+let named = textures[1] + copies[1] + staged[1];
+    tracing::info!(
+        "memory, the title's own: {} MB, by subtracting this layer's named holdings ({} MB: host \
+         textures {} + host copies {} + staging {}) from {} MB private; the title's share has no \
+         second copy here",
+        mb(private.saturating_sub(named)),
+        mb(named),
+        mb(textures[1]),
+        mb(copies[1]),
+        mb(staged[1]),
+        mb(private)
+    );
+    /* What the host textures are made of, by format class. This is the number
+     * that decides whether a 16 GB / 6-8 GB machine can hold the game: the
+     * console's GPU side is about 10 GB and a 6 GB card has about 5.3 GB
+     * usable, so ~47% has to come off. Only the block formats can give up
+     * that much (BC7 -> BC1 halves), so the split says whether it is possible
+     * at all. See `resource::TEXTURE_FORMATS`. */
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let f = &crate::resource::TEXTURE_FORMATS;
+        let names = crate::resource::TEXTURE_FORMAT_NAMES;
+        let mut said = Vec::new();
+        for i in 0..7 {
+            let bytes = f[i].load(Relaxed);
+            if bytes > 0 {
+                said.push(format!("{} {} MB", names[i], bytes >> 20));
+            }
+        }
+        if !said.is_empty() {
+            tracing::info!(
+                "host textures by format ({} of them): {}",
+                f[7].load(Relaxed),
+                said.join(" | ")
+            );
+        }
+    }
+    /* The share the system itself attributes to the card.
+     *
+     * Everything above is a user-space estimate: `private` from the process,
+     * `named` from our own counters. Neither can say how much system memory our
+     * D3D12 resources hold, because the memory map only knows "other private
+     * allocations of 1 MB and more", which mixes them with the title's own
+     * private allocations (`ROADMAP-MEMORY.md` §十 called this the one figure
+     * nobody had, and could only give an upper bound).
+     *
+     * `NON_LOCAL` is the system's own accounting of the PC's memory the card is
+     * using: where a resource goes when it does not fit in the card's memory.
+     * Read through our dxgi, which asks the SYSTEM's dxgi for it - see
+     * `dxgi-min/sysmem.cpp` (`bridge_system_video_memory`). Until 2026-11-30 the
+     * segment was never asked, and `QueryVideoMemoryInfo` in `adapter.inc`
+     * answered the card's own figures for both groups, so the two always read
+     * the same.
+     *
+     * Measured in `run-20261130-181555` at the world-load burst: the card's own
+     * use went 5,687 -> 7,435 MB against a 7,127 MB budget (over it), and this
+     * share went 835 -> 5,418 MB in the same step. That 4.6 GB is the working
+     * set that does not fit in 8 GB - not a copy anyone wrote by mistake. */
+    if card[1] > 0 {
+        tracing::info!(
+            "memory, what the card pushed into the PC: {} MB of the system's memory is the card's own \
+             (NON_LOCAL in use; budget {} MB), against {} MB on the card itself (LOCAL in use; budget \
+             {} MB{}). This is where a resource goes when it does not fit on the card, so it is the \
+             one figure that says how much of the footprint is the working set rather than a copy",
+            card[3] >> 20,
+            card[2] >> 20,
+            card[1] >> 20,
+            card[0] >> 20,
+            if card[1] > card[0] { ", over its budget" } else { "" },
+        );
+    }
     tracing::info!(
         "memory, placed textures: {} of them were asked for again with other filler words in their description          (one resource and host copy each since the filler left the key; VICTORY_PLACED_FILLER=1 keeps it)",
         crate::resource::placed_filler_twins()
@@ -1355,4 +1549,24 @@ pub(crate) fn log(frames: f64) {
             us as f64 / 1e3 / frames
         );
     }
+}
+
+/// Bytes `victory_hle`'s xmem has committed for the title, in total.
+///
+/// The memory line named everything this layer holds and left the title's own
+/// pages as "the rest": in a 21 GB run that rest was 10.5 GB, half the footprint
+/// with no owner named — the difference between a title using the memory it is
+/// budgeted (a console title gets about 13.5 GB) and this layer keeping a second
+/// copy of it. The counter lives here rather than in xmem because victory-hle
+/// depends on victory-gpu and not the other way round.
+pub static TITLE_COMMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Adds `bytes` committed for the title.
+pub fn title_committed_add(bytes: usize) {
+    TITLE_COMMITTED.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The title's own committed bytes so far.
+pub fn title_committed() -> u64 {
+    TITLE_COMMITTED.load(std::sync::atomic::Ordering::Relaxed)
 }

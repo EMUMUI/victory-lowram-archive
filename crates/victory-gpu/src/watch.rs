@@ -1778,21 +1778,184 @@ pub fn title_memory_committed(at: usize, len: usize) {
     }
 }
 
+/// Where the frame thread last was, for the heartbeat to print when the frame
+/// loop has stopped (`stuck=true`).
+///
+/// Why it exists: 2026-12-02 a run froze at frame 1831 for 21 s with
+/// `in_flight=0 making=0` - not the card, not the pipeline compiler - and then
+/// died on `+0x23cf683`. Nothing said *where* the frame thread was waiting, and
+/// the crash log carries no thread dump. This is the cheapest answer: a handful
+/// of [`crumb`] calls at the points that can block, and the heartbeat reads the
+/// last one written. Several threads write it, so it says "some thread is at
+/// X", which is enough to tell a copy from a present from a remap.
+pub fn crumb(id: u32) {
+    // SAFETY: a plain query.
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    CRUMB.store(((thread as u64) << 32) | id as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The name of the last [`crumb`], for the heartbeat line.
+pub fn crumb_now() -> &'static str {
+    let packed = CRUMB.load(std::sync::atomic::Ordering::Relaxed);
+    let i = ((packed & 0xffff_ffff) as usize).min(CRUMBS.len() - 1);
+    CRUMBS[i]
+}
+
+/// The last [`crumb`] set by `thread`, or `"other thread"` when the last one
+/// was set by somebody else.
+///
+/// Why: a single global crumb mixes every thread, so "the last place set" is
+/// whatever thread ran most recently - `remap`, `list: reset` and `draw` all
+/// appeared in one stall, and none of them could be attributed (measured
+/// 2026-12-02). The question is what the thread that stopped *presenting* is
+/// doing, so the crumb carries its thread and the heartbeat asks for that one.
+pub fn crumb_of(thread: u32) -> &'static str {
+    let packed = CRUMB.load(std::sync::atomic::Ordering::Relaxed);
+    if (packed >> 32) as u32 != thread {
+        return "another thread";
+    }
+    let i = ((packed & 0xffff_ffff) as usize).min(CRUMBS.len() - 1);
+    CRUMBS[i]
+}
+
+static CRUMB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The thread that presented last: whose [`crumb_of`] the heartbeat asks for.
+static PRESENTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Says that `thread` presented: from now on the heartbeat reports its crumbs.
+pub fn presenter(thread: u32) {
+    PRESENTER.store(thread, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The thread that presented last, for [`crate::stuck::sample`].
+pub fn presenter_thread() -> u32 {
+    PRESENTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The last [`crumb_of`] the presenting thread set, for the heartbeat.
+pub fn presenter_crumb() -> &'static str {
+    let thread = PRESENTER.load(std::sync::atomic::Ordering::Relaxed);
+    if thread == 0 {
+        return "no presenter yet";
+    }
+    crumb_of(thread)
+}
+
+/// Index = the `id` passed to [`crumb`].
+pub(crate) const CRUMBS: [&str; 27] = [
+    "idle",
+    "present: enter",
+    "present: waiting to settle",
+    "present: copying to the window",
+    "present: in SwapChain::Present",
+    "execute: enter",
+    "execute: before submit",
+    "execute: in submit",
+    "card copy: enter",
+    "card copy: after",
+    "remap: in xmem::map",
+    "remap: in xmem::unmap",
+    "shadow: making a host copy",
+    "texture: refresh",
+    "list: reset",
+    "other",
+    "draw: recording",
+    "present: returned to the title",
+    "texture: refresh done",
+    "list: reset done",
+    "pipeline: waiting for one",
+    "files: ReadFile enter",
+    "files: ReadFile after the guard",
+    "files: ReadFile in the kernel read",
+    "draw: after gather_ends",
+    "draw: in prepare",
+    "draw: prepared",
+];
+
+/// Where the parts of [`title_memory_remapped`] spend their time, said every
+/// five seconds while any was spent.
+///
+/// Why it exists: one frame at the world load measured `remapping: 5767 calls
+/// 22805.7 ms` - 3.95 ms a call, against the 83 calls a frame this layer
+/// normally sees. That single frame is the whole of a 38.9 s stall, so which of
+/// the five parts costs the milliseconds decides the fix. The parts are a
+/// back-reads counter, the texture back-map, the descriptor host table, the
+/// in-place views table and the in-place freeing walk.
+fn remap_timing(
+    backreads: std::time::Duration,
+    texback: std::time::Duration,
+    descriptors: std::time::Duration,
+    views: std::time::Duration,
+    freeing: std::time::Duration,
+    len: usize,
+    _at: usize,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static US: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    static MOST: AtomicU64 = AtomicU64::new(0);
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let us = |d: std::time::Duration| d.as_micros() as u64;
+    N.fetch_add(1, Relaxed);
+    US[0].fetch_add(us(backreads), Relaxed);
+    US[1].fetch_add(us(texback), Relaxed);
+    US[2].fetch_add(us(descriptors), Relaxed);
+    US[3].fetch_add(us(views), Relaxed);
+    US[4].fetch_add(us(freeing), Relaxed);
+    BYTES.fetch_add(len as u64, Relaxed);
+    MOST.fetch_max(len as u64, Relaxed);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now < last.saturating_add(5000) || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let n = N.swap(0, Relaxed);
+    if n == 0 {
+        return;
+    }
+    let u: Vec<u64> = US.iter().map(|c| c.swap(0, Relaxed)).collect();
+    let bytes = BYTES.swap(0, Relaxed);
+    let most = MOST.swap(0, Relaxed);
+    tracing::info!(
+        "remap timing, {n} calls in 5 s: backreads {} ms, texback {} ms, descriptors {} ms, \
+         views {} ms, freeing {} ms; {} MB moved, the largest call {} KB",
+        u[0] / 1000,
+        u[1] / 1000,
+        u[2] / 1000,
+        u[3] / 1000,
+        u[4] / 1000,
+        bytes >> 20,
+        most >> 10,
+    );
+}
+
 /// The runtime mapped or unmapped title memory `[at, at + len)`: what it
 /// shows is new and read-write, so it is no longer guarded (nor known
 /// unmapped).
 pub fn title_memory_remapped(at: usize, len: usize) {
+    // `remapping: 5767 calls 22805.7 ms`, 3.95 ms a call, against a normal
+    // 83 calls a frame). Timed per part because the parts are five different
+    // modules and only one of them can be the four milliseconds.
+    let t0 = std::time::Instant::now();
     // Stored pages followed there end (`VICTORY_BACK_READS`): counted only.
     #[cfg(feature = "diagnostics")]
     crate::backreads::remapped(at, len);
+    let t1 = std::time::Instant::now();
     crate::texback::remapped(at, len);
+    let t2 = std::time::Instant::now();
     // A placed texture there arrives, goes or changes with no descriptor
     // written.
     crate::descriptor::host::remapped(at, len);
+    let t3 = std::time::Instant::now();
     // The views the runtime told us of there are no longer what it shows.
     crate::inplace::views_gone(at, len);
+    let t4 = std::time::Instant::now();
     // And nothing stays in place over it.
     crate::inplace::title_memory_freeing(at, len);
+    let t5 = std::time::Instant::now();
+    remap_timing(t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, len, at);
     let mut g = guards();
     let range = at / BLOCK..at.saturating_add(len).div_ceil(BLOCK);
     let absent: Vec<usize> = g.absent.range(range.clone()).copied().collect();
@@ -1835,8 +1998,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 
 /// Registers the handler that takes writes to guarded blocks, once, ahead
 /// of the crash reporter's.
-fn install() {
-    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
+fn install() {    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
         EXCEPTION_POINTERS,
@@ -1900,6 +2062,7 @@ mod tests {
 
     #[test]
     fn written_pages_are_reported_to_every_asker() {
+        let _turn = memory_turn();
         // SAFETY: a fresh write-watched allocation, freed at the end.
         let p = unsafe {
             VirtualAlloc(
@@ -1992,6 +2155,7 @@ mod tests {
 
     #[test]
     fn writes_in_partly_committed_view_blocks_are_reported() {
+        let _turn = memory_turn();
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -2053,6 +2217,7 @@ mod tests {
     /// or mapped since.
     #[test]
     fn a_range_that_begins_in_an_unmapped_block_is_guarded() {
+        let _turn = memory_turn();
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER,
             MEM_RESERVE_PLACEHOLDER, MapViewOfFile3, PAGE_NOACCESS, UnmapViewOfFile2,
@@ -2144,6 +2309,7 @@ mod tests {
     /// again (they cannot be guarded) until the runtime maps them.
     #[test]
     fn unmapped_blocks_are_reported_once_until_mapped() {
+        let _turn = memory_turn();
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER,
             MEM_RESERVE_PLACEHOLDER, MapViewOfFile3, PAGE_NOACCESS, UnmapViewOfFile2,
@@ -2231,6 +2397,7 @@ mod tests {
     /// everything is seen at the next asking, as before.
     #[test]
     fn a_block_noted_uncommitted_is_asked_about_again_only_when_its_note_is_old() {
+        let _turn = memory_turn();
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER,
             MEM_RESERVE_PLACEHOLDER, MapViewOfFile3, PAGE_NOACCESS, UnmapViewOfFile2,
@@ -2477,6 +2644,16 @@ mod tests {
         title_memory_remapped(top, usize::MAX);
     }
 
+    /// A test that allocates its own pages and asks the kernel's write
+    /// watch about them takes this: another test may release pages whose
+    /// address this one is then handed, and the kernel's note of the old
+    /// writes there is not cleared by the new allocation - so two such
+    /// tests running at once see each other's pages and fail on a claim
+    /// like "nothing was written yet".
+    fn memory_turn() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_lock::memory()
+    }
+
     /// The tests of the light refresh take turns: they read its counts,
     /// which no other test moves (the switch is not set in tests, so
     /// [`writes`] itself keeps no bits and asks none).
@@ -2609,6 +2786,7 @@ mod tests {
     /// note grows old.
     #[test]
     fn holes_are_known_by_their_bits_only_when_noted_for_good() {
+        let _turn = memory_turn();
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER,
             MEM_RESERVE_PLACEHOLDER, MapViewOfFile3, PAGE_NOACCESS, UnmapViewOfFile2,

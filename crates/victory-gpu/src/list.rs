@@ -632,6 +632,7 @@ extern "system" fn close(this: This) -> HRESULT {
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+    crate::watch::crumb(14);
     if allocator.is_null() {
         return E_INVALIDARG;
     }

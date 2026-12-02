@@ -109,6 +109,15 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
+    // A crash cannot reach `lifecycle.rs` `end`, where the compiled host
+    // pipelines are saved. Without this a run that died while building them
+    // (the world-load burst) kept nothing, and the next start rebuilt the
+    // same ones.
+    victory_hle::runtime::keep_pipelines_on_crash();
+    // `VICTORY_HEARTBEAT=1`: a thread that keeps saying whether frames are
+    // advancing, so a run whose loop is stuck has a record of the interval
+    // instead of silence (see `host::use_heartbeat`).
+    victory_hle::runtime::use_heartbeat();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {

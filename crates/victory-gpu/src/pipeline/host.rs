@@ -589,13 +589,26 @@ impl HostPipeline {
                 ..Default::default()
             };
             let name = super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
-            let made = super::library::pipeline(
-                &name,
+            // `VICTORY_LIBRARY_SKIP_COMPUTE=1`: make it rather than load it.
+            // Measured 2026-11-28: loading one of these from the library took
+            // 11 to 15 seconds, making it 2.7 ms, and 84 such loads were 487
+            // of the 499 seconds a start spent loading pipelines. The library
+            // is not written either, so the next start does not load them.
+            static SKIP_COMPUTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let made = if *SKIP_COMPUTE.get_or_init(|| {
+                std::env::var_os("VICTORY_LIBRARY_SKIP_COMPUTE").is_some_and(|v| v == "1")
+            }) {
                 // SAFETY: the description points at live data.
-                |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateComputePipelineState(&desc) },
-            );
+                unsafe { host.device.CreateComputePipelineState(&desc) }
+            } else {
+                super::library::pipeline(
+                    &name,
+                    // SAFETY: the description points at live data.
+                    |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
+                    // SAFETY: as above.
+                    || unsafe { host.device.CreateComputePipelineState(&desc) },
+                )
+            };
             let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {

@@ -16,6 +16,18 @@ use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
+/// `VICTORY_FRAME_US`: the frame interval to hand out instead of the title's,
+/// in microseconds; 0 or unset keeps the title's own. See [`set_interval`].
+fn frame_us() -> u64 {
+    static US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *US.get_or_init(|| {
+        std::env::var("VICTORY_FRAME_US")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    })
+}
+
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;
 /// The frame-origin event: the one that starts frames and makes tokens.
@@ -49,11 +61,30 @@ pub(crate) extern "system" fn set_interval(
     _period: u32,
     _flags: u32,
 ) -> HRESULT {
-    let interval = match length {
+    let asked = match length {
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    tracing::info!(?interval, "frame interval");
+    // `VICTORY_FRAME_US`: run the frame clock faster than the title asks for.
+    //
+    // **Left at the title's interval on purpose.** Measured 2026-12-01
+    // (`run-20261201-013106`): with 16667 us the frame rate doubles exactly -
+    // `frames_in_5s` 148-151 -> 297-300 - so the card does have the headroom,
+    // and the GPU sitting idle 31.4 of every 33 ms is the title's own 30 fps
+    // target, not a fault of this layer.
+    //
+    // It stays off because **this game's speed is tied to its frame rate**: a
+    // faster tick does not make the picture smoother, it makes the game run
+    // fast. That is a gameplay change, not an optimisation, and not something to
+    // switch on while the memory work is unfinished. The measurement is kept so
+    // nobody has to make it again: the headroom is real, and this is the switch
+    // that spends it - at twice the CPU, on a machine where the CPU is the
+    // bottleneck (130-320% -> 147-612%).
+    let interval = match frame_us() {
+        0 => asked,
+        us => Duration::from_micros(us).min(asked),
+    };
+    tracing::info!(?interval, ?asked, "frame interval");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
         .iter()

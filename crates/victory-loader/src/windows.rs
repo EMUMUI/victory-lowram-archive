@@ -47,6 +47,9 @@ pub struct BindReport {
     pub host: usize,
     pub title: usize,
     pub missing: Vec<MissingImport>,
+    /// How many HLE imports went through a tracing stub
+    /// (`VICTORY_CALL_LOG=1`).
+    pub traced: usize,
 }
 
 /// Writes the prepared copy into `dir` and maps it with the Windows loader.
@@ -232,6 +235,9 @@ impl LoadedImage {
         let mut report = BindReport::default();
         let mut slots: Vec<(u32, usize)> = Vec::with_capacity(self.info.import_count());
         let mut unresolved: Vec<(u32, &str, &ImportSymbol)> = Vec::new();
+        // Imports to stub for tracing: slot, dll, symbol, and what implements
+        // it (`VICTORY_CALL_LOG=1`).
+        let mut traced: Vec<(u32, &str, &ImportSymbol, usize)> = Vec::new();
 
         // Delay-load slots are bound eagerly too, so the title's own
         // delay-load helper (which would ask the host) never runs.
@@ -243,7 +249,19 @@ impl LoadedImage {
                         provenance,
                     } => {
                         match provenance {
-                            Provenance::Hle => report.hle += 1,
+                            Provenance::Hle => {
+                                report.hle += 1;
+                                // `VICTORY_CALL_LOG=1`: every implemented HLE
+                                // import goes through a stub that notes the
+                                // call first, so a crash report can show what
+                                // the title was asking for just before it
+                                // died (`crate::thunks::describe_recent`).
+                                if crate::thunks::tracing() {
+                                    traced.push((entry.iat_slot_rva, &module.dll, &entry.symbol, address));
+                                    report.traced += 1;
+                                    continue;
+                                }
+                            }
                             Provenance::Host => report.host += 1,
                             Provenance::Title => report.title += 1,
                         }
@@ -274,11 +292,29 @@ impl LoadedImage {
             block.seal()?;
         }
 
+        if !traced.is_empty() {
+            // One block for every traced import, sealed read+execute once
+            // they are all written (`VICTORY_CALL_LOG=1`).
+            let mut block = ThunkBlock::new(traced.len())?;
+            for (slot, dll, symbol, real) in traced {
+                let site: &'static ImportSite = Box::leak(Box::new(ImportSite {
+                    dll: dll.to_owned(),
+                    symbol: symbol.to_string(),
+                    policy,
+                    calls: AtomicU64::new(0),
+                }));
+                let at = block.emit_traced(site, real)?;
+                slots.push((slot, at));
+            }
+            block.seal()?;
+        }
+
         self.write_slots(&slots)?;
         tracing::info!(
             hle = report.hle,
             host = report.host,
             missing = report.missing.len(),
+            traced = report.traced,
             "imports bound"
         );
         Ok(report)

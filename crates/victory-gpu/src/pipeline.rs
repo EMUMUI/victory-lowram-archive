@@ -141,6 +141,7 @@ impl Shader {
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
+                let began = std::time::Instant::now();
                 let done = translate(&self.container);
                 // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
@@ -163,6 +164,7 @@ impl Shader {
                         hash = %self.hash,
                         user_data = t.host.user_data.len(),
                         samplers = t.host.samplers.len(),
+                        us = began.elapsed().as_micros() as u64,
                         "shader translated"
                     ),
                     Err(e) => tracing::warn!(
@@ -230,6 +232,24 @@ struct Builder {
     whole: bool,
     /// One could not be made.
     off: bool,
+    /// The frame a dispatch of the builder could not be bound in, plus one
+    /// (0: none). Its stages run all or none, so that one frame runs none
+    /// of them - but a binding that failed for want of a descriptor slot
+    /// is not a binding that cannot be made, and the frame after may have
+    /// the slot. Turning the builder off for it cost its draws for the
+    /// rest of the run.
+    skip_frame: u64,
+    /// The frame a builder dispatch was submitted in, plus one (0: never).
+    /// A builder that is on but did not submit in a frame leaves the
+    /// structures as they were, and the title's passes that walk them run
+    /// all the same - which is what [`walk_held`] is for, and what this
+    /// makes visible: whether the frame that died had a builder or a gap.
+    ran_frame: u64,
+    /// The frame a builder dispatch was dropped in, plus one (0: none).
+    /// Unlike `skip_frame` this is set by every reason a stage can be
+    /// dropped for, so "the structures this frame are not built" has one
+    /// answer instead of one per path.
+    drop_frame: u64,
 }
 
 #[cfg(windows)]
@@ -237,6 +257,9 @@ static BUILDER: Mutex<Builder> = Mutex::new(Builder {
     pipelines: Vec::new(),
     whole: false,
     off: false,
+    skip_frame: 0,
+    ran_frame: 0,
+    drop_frame: 0,
 });
 
 /// Whether `shaders` are a pipeline of the structure builder.
@@ -350,19 +373,128 @@ pub(crate) fn walk_held(this: This) -> bool {
     true
 }
 
+/// What the structure builder should do, from how its programs stand.
+///
+/// Its stages run all or none, so a program that is not ready holds them
+/// back either way; what differs is whether that is for this frame or for
+/// the run. A program still being made will be ready - every run so far
+/// read `missing=3 of=53` at the builder's first dispatch, where those
+/// three had only just been queued - so waiting costs frames; a program
+/// that cannot be made never will be, so the builder goes off.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Verdict {
+    /// Every program has a host pipeline.
+    Run,
+    /// Some are still being made: skip this frame, ask again.
+    Wait,
+    /// One cannot be made: nothing of the builder runs from here on.
+    Off,
+}
+
+/// [`Verdict`] from `making` programs still being compiled and `failed`
+/// ones that came out with nothing. A failure decides whatever else is
+/// still in flight: the program will not arrive.
+#[cfg(windows)]
+pub(crate) fn verdict(making: usize, failed: usize) -> Verdict {
+    if failed > 0 {
+        Verdict::Off
+    } else if making > 0 {
+        Verdict::Wait
+    } else {
+        Verdict::Run
+    }
+}
+
+/// A builder dispatch reached the list in this frame: the structures this
+/// frame are built (or at least being built on this list, in order, before
+/// whatever reads them afterwards).
+#[cfg(windows)]
+pub(crate) fn note_builder_ran() {
+    let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    b.ran_frame = crate::frame::current().wrapping_add(1);
+}
+
+/// A builder dispatch was dropped for any reason but a failed bind (which
+/// goes through [`builder_off`]).
+#[cfg(windows)]
+pub(crate) fn note_builder_dropped() {
+    let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    b.drop_frame = crate::frame::current().wrapping_add(1);
+}
+
+/// Whether the structure builder is on but this frame had no working
+/// dispatch of it: the structures the title walks are the ones a previous
+/// frame left, or none at all.
+///
+/// This is the state that ends a run. Its stages run all or none, and a
+/// stage that runs on what a dropped stage never wrote computes its store
+/// offsets from garbage - and those stores land on the title's own objects,
+/// which then die on pointers that have become bounding-box bit patterns.
+/// Saying so per frame is what tells a run's last frames from a gap.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn builder_gap() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    let b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    if b.off {
+        return false;
+    }
+    let frame = crate::frame::current().wrapping_add(1);
+    if b.drop_frame == frame {
+        return true;
+    }
+    // A frame the builder asked for and did not submit in, once it has
+    // submitted at least once: after that the title expects structures.
+    b.ran_frame != 0 && b.ran_frame != frame
+}
+
+/// Whether the structure builder has ever submitted a dispatch.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn builder_ever_ran() -> bool {
+    BUILDER.lock().unwrap_or_else(|e| e.into_inner()).ran_frame != 0
+}
+
+/// Whether the frame in which the builder was first asked for came and went
+/// without a single dispatch of it reaching the list.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn note_builder_gap_once() -> bool {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let mut first = false;
+    ONCE.call_once(|| first = true);
+    first
+}
+
 /// Whether the title's pipeline `this` is one of the structure builder's.
 #[cfg(windows)]
 pub(crate) fn is_builder(this: This) -> bool {
     !this.is_null() && pipeline(this).builder
 }
 
-/// A stage of the builder was dropped after all: none runs from here on.
+/// A stage of the builder could not be bound in this frame: none of its
+/// stages runs in this frame, and the next frame tries again.
+///
+/// This is no longer "off for the run". The failure this was written for
+/// is `a draw whose descriptor table found no free slots is dropped` - a
+/// binding that wanted a descriptor slot the frame had none of, which the
+/// next frame may have. Turning the builder off for it cost 196 to 529
+/// draws a frame for the rest of the run, and nothing turned it back on.
 #[cfg(windows)]
 pub(crate) fn builder_off(why: &'static str) {
     let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
-    if !b.off {
-        b.off = true;
-        tracing::warn!(why, "the ray-tracing structure builder is turned off for the rest of the run: its stages run all or none");
+    let frame = crate::frame::current();
+    b.drop_frame = frame.wrapping_add(1);
+    if b.skip_frame != frame.wrapping_add(1) {
+        b.skip_frame = frame.wrapping_add(1);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::warn!(
+                why,
+                "a dispatch of the ray-tracing structure builder could not be bound: its stages are skipped for this frame and tried again in the next"
+            );
+        });
     }
 }
 
@@ -378,11 +510,52 @@ pub(crate) fn builder_runs() -> bool {
     if b.off {
         return false;
     }
+    // A binding failed earlier in this frame: its stages run all or none, so
+    // none of them runs now. The next frame asks again.
+    if b.skip_frame == crate::frame::current().wrapping_add(1) {
+        return false;
+    }
     if b.whole {
         return true;
     }
     let missing = b.pipelines.iter().filter(|p| !make::now(p)).count();
     if missing > 0 {
+        // Said apart: a program still being made is not a program that
+        // cannot be made, and `now` answers no to both. Every run so far
+        // read `missing=3 of=53` - three of fifty-three, at the first
+        // dispatch of the builder, where the three have only just been
+        // queued. Turning the builder off for that costs its 529 draws a
+        // frame for the whole run and nothing ever turns it back on.
+        let (mut making, mut failed) = (0usize, 0usize);
+        for p in &b.pipelines {
+            if make::how(p) == make::Progress::Failed {
+                failed += 1;
+            } else if !make::now(p) {
+                making += 1;
+            }
+        }
+        if verdict(making, failed) == Verdict::Wait {
+            // Still compiling: skip this frame's stages, keep the builder
+            // alive so it runs once they land. Its stages run all or none
+            // still holds - none run here.
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::info!(
+                    making,
+                    of = b.pipelines.len(),
+                    "the ray-tracing structure builder waits: its programs are still being made (it runs once they are, not off for the run)"
+                );
+            });
+            return false;
+        }
+        debug_assert_eq!(verdict(making, failed), Verdict::Off);
+        tracing::warn!(
+            missing,
+            of = b.pipelines.len(),
+            making,
+            failed,
+            "the ray-tracing structure builder stays off: a program of its cannot be made, and its stages run all or none"
+        );
         b.off = true;
         tracing::warn!(
             missing,
@@ -600,6 +773,12 @@ fn hand_out(
         let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
         b.pipelines.push(host.clone());
         b.whole = false;
+        drop(b);
+        // Ahead of every other pipeline in the queue: none of the builder's
+        // stages run until all 53 of these have host pipelines, and 562
+        // draws a frame wait behind them (measured 2026-11-29: queued
+        // behind 1,300 others, the builder never ran at all in a 60 s run).
+        make::builder_first(&host);
     }
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
@@ -830,6 +1009,24 @@ pub fn save_pipeline_cache() {
 
 #[cfg(test)]
 mod tests {
+    /// The structure builder's three answers, and which one each state of
+    /// its programs earns. The middle one is the fix: programs still being
+    /// made hold the builder back for a frame, not for the run.
+    #[cfg(windows)]
+    #[test]
+    fn a_builder_waits_for_its_programs_unless_one_cannot_be_made() {
+        use super::{Verdict, verdict};
+        assert_eq!(verdict(0, 0), Verdict::Run, "every program has a host pipeline");
+        // What every run so far met at the builder's first dispatch:
+        // `missing=3 of=53`, three programs only just queued.
+        assert_eq!(verdict(3, 0), Verdict::Wait, "three still being made");
+        assert_eq!(verdict(1, 0), Verdict::Wait, "one still being made");
+        // A program that came out with nothing will not arrive: off.
+        assert_eq!(verdict(0, 3), Verdict::Off, "three cannot be made");
+        // A failure decides even with others still in flight.
+        assert_eq!(verdict(3, 3), Verdict::Off, "a failure outweighs what is in flight");
+    }
+
     #[cfg(all(windows, feature = "diagnostics"))]
     #[test]
     fn skip_hashes_accepts_full_hashes_only() {

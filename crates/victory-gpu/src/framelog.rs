@@ -330,7 +330,7 @@ pub(crate) fn free_mb() -> u64 {
 }
 
 /// Values read when a frame ends, all running totals but the last.
-const S: usize = 11;
+const S: usize = 15;
 const S_THREAD_USER: usize = 0;
 const S_THREAD_KERNEL: usize = 1;
 const S_PROCESS_USER: usize = 2;
@@ -343,10 +343,39 @@ const S_STAGING_REUSED: usize = 8;
 const S_STAGING_MADE: usize = 9;
 /// Not a total: the free memory then.
 const S_FREE_MB: usize = 10;
+/// Not totals either: this process's private bytes and working set, MiB
+/// (the two numbers a memory wall shows in first).
+const S_PRIVATE_MB: usize = 11;
+const S_WORKING_SET_MB: usize = 12;
+/// The card's: free and used, MiB, as the driver reports them.
+const S_CARD_FREE_MB: usize = 13;
+const S_CARD_USED_MB: usize = 14;
+
+/// This process's private bytes and working set, MiB.
+fn process_mb() -> (u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain data the call fills in.
+    let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: our own process and a sized structure.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    (c.PagefileUsage as u64 >> 20, c.WorkingSetSize as u64 >> 20)
+}
+
+/// The card's memory as the driver reports it: free and used, MiB.
+fn card_mb() -> (u64, u64) {
+    match crate::host::host().and_then(|h| h.video_memory()) {
+        Some([_budget, used, .., free]) => (free >> 20, used >> 20),
+        None => (0, 0),
+    }
+}
 
 fn sample() -> [u64; S] {
     let (tu, tk) = thread_times();
     let (pu, pk) = process_times();
+    let (private, ws) = process_mb();
+    let (c_free, c_used) = card_mb();
     [
         tu,
         tk,
@@ -359,6 +388,10 @@ fn sample() -> [u64; S] {
         crate::texture::SPARE_STATS[0].load(Relaxed),
         crate::texture::SPARE_STATS[1].load(Relaxed),
         free_mb(),
+        private,
+        ws,
+        c_free,
+        c_used,
     ]
 }
 
@@ -537,6 +570,12 @@ fn lines(frames: &[Frame], usual: f64, seconds: f64) -> Vec<String> {
 const RECENT: usize = 64;
 const LONG_MOST: usize = 8;
 
+/// The private bytes the process had when the frame before ended: a jump
+/// between two frames is where a memory wall is built, and it is logged the
+/// moment it happens.
+static LAST_PRIVATE: Mutex<u64> = Mutex::new(0);
+static DEVLOG_JUMP_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
 /// A frame ends: called at the end of the title's present call, on the
 /// thread that made it.
 pub fn frame() {
@@ -574,11 +613,59 @@ pub fn frame() {
             h: here.map(|v| v as f64),
         };
         f.s[S_FREE_MB] = sampled[S_FREE_MB] as f64;
+        // Memory is not a running total either: the frame's own numbers, as
+        // they stood when it ended.
+        for k in [S_PRIVATE_MB, S_WORKING_SET_MB, S_CARD_FREE_MB, S_CARD_USED_MB] {
+            f.s[k] = sampled[k] as f64;
+        }
         if thread != thread0 {
             // Another thread presented: its processor time is not this frame's.
             (f.s[S_THREAD_USER], f.s[S_THREAD_KERNEL]) = (0.0, 0.0);
         }
         state.frames.push(f);
+    }
+    // A jump in this process's private bytes, the moment it happens and not
+    // five seconds later: that is where a memory wall is built. Frames are
+    // long in the world, so a jump seen here is within one frame of its
+    // cause. `VICTORY_DEVLOG_JUMP_MB` sets what counts as a jump (256).
+    let private_now = sampled[S_PRIVATE_MB];
+    // The working set at a new high: the finer walk of `rssmap` is taken
+    // there, so a run's heaviest moment is answered by what it was made of
+    // and not by a walk taken on a timer seconds earlier.
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::rssmap::note(sampled[S_WORKING_SET_MB], private_now);
+    let jump = DEVLOG_JUMP_MB.get_or_init(|| {
+        std::env::var("VICTORY_DEVLOG_JUMP_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(256)
+    });
+    let previous = {
+        let mut last = LAST_PRIVATE.lock().unwrap_or_else(|e| e.into_inner());
+        let before = if *last == 0 { None } else { Some(*last) };
+        *last = private_now;
+        before
+    };
+    if let Some(before) = previous
+        && private_now > before
+        && private_now - before >= *jump
+    {
+        let (c_free, c_used) = card_mb();
+        tracing::info!(
+            frame = state.number,
+            private_mb = private_now,
+            grew_mb = private_now - before,
+            working_set_mb = sampled[S_WORKING_SET_MB],
+            free_phys_mb = sampled[S_FREE_MB],
+            card_free_mb = c_free,
+            card_used_mb = c_used,
+            "MEMORY JUMP: private bytes grew by {} MB in one frame ({} -> {})",
+            private_now - before,
+            before,
+            private_now
+        );
+        // And which kinds of allocation grew, from a walk of the address
+        // space: on a thread of its own, so this line is not delayed by it.
+        // (The walk is a diagnostics-build instrument.)
+        #[cfg(all(windows, feature = "diagnostics"))]
+        crate::copystat::walk_now();
     }
     let elapsed = state.since.elapsed();
     if elapsed < std::time::Duration::from_secs(5) || state.frames.is_empty() {
@@ -597,6 +684,24 @@ pub fn frame() {
     let usual = median(state.recent.iter().copied());
     for line in lines(&frames, usual, elapsed.as_secs_f64()) {
         tracing::info!("{line}");
+    }
+    // Where the memory and the card stood over those frames: the first and
+    // the last, so a rise is read against the frames it rose over.
+    if let (Some(first), Some(latest)) = (frames.first(), frames.last()) {
+        tracing::info!(
+            "MEMORY: over {} frames: private {} -> {} MB, working set {} -> {} MB, free physical {} -> {} MB, card free {} -> {} MB, card used {} -> {} MB",
+            frames.len(),
+            first.s[S_PRIVATE_MB] as u64,
+            latest.s[S_PRIVATE_MB] as u64,
+            first.s[S_WORKING_SET_MB] as u64,
+            latest.s[S_WORKING_SET_MB] as u64,
+            first.s[S_FREE_MB] as u64,
+            latest.s[S_FREE_MB] as u64,
+            first.s[S_CARD_FREE_MB] as u64,
+            latest.s[S_CARD_FREE_MB] as u64,
+            first.s[S_CARD_USED_MB] as u64,
+            latest.s[S_CARD_USED_MB] as u64,
+        );
     }
 }
 

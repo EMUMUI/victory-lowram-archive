@@ -1878,6 +1878,12 @@ impl State {
         if !room {
             HEAP_TEXTURES_FULL.fetch_add(1, Ordering::Relaxed);
             once!("textures picked by index: the card has no room for more; they wait");
+            // What the process's private bytes are made of at the moment the
+            // card is first refused: from here the slots this queue holds
+            // keep their host copies (the comment above), and the climb that
+            // follows has no frame line to show it.
+            #[cfg(all(windows, feature = "diagnostics"))]
+            crate::copystat::walk_now_at_most(3000);
         }
         let mut refused = 0;
         // Room again: the slots held back while the card was full are due
@@ -2236,6 +2242,7 @@ impl State {
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::pipeline::note_builder_dropped();
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why("a stage of the ray-tracing structure builder, which is off".to_owned());
@@ -2253,6 +2260,12 @@ impl State {
             {
                 crate::pipeline::note_drop(self.pipeline as This);
                 self.list_dropped_roots([x, y, z]);
+            }
+            // A builder stage with no host pipeline is a dropped stage like
+            // a bind failure is: the rest of the frame's stages must not run
+            // on what it never wrote.
+            if crate::pipeline::is_builder(self.pipeline as This) {
+                crate::pipeline::builder_off("one of its dispatches has no host pipeline yet");
             }
             return;
         };
@@ -2274,6 +2287,9 @@ impl State {
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        if crate::pipeline::is_builder(self.pipeline as This) {
+            crate::pipeline::note_builder_ran();
+        }
     }
 
     /// What a draw or dispatch runs, for the device-removed report
@@ -2532,6 +2548,7 @@ impl State {
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
         self.window = None;
         self.gather_ends(list, self.may_store());
+        crate::watch::crumb(24);
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         let ran = mesh_test() != 1
@@ -3028,6 +3045,7 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        crate::watch::crumb(16);
         self.window = None;
         self.gather_ends(list, self.may_store());
         #[cfg(feature = "diagnostics")]
@@ -3038,7 +3056,9 @@ impl State {
         if lost {
             once!("indexed rectangles not drawn");
         }
+        crate::watch::crumb(25);
         let ran = !lost && self.prepare(list, true);
+        crate::watch::crumb(26);
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
@@ -3078,6 +3098,7 @@ impl State {
             return false;
         }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+            crate::pipeline::note_builder_dropped();
             return false;
         }
         // A program that walks ray-tracing structures nothing has built:
@@ -3401,6 +3422,9 @@ impl State {
         // back (`crate::indirect`).
         if kind == DISPATCH {
             DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            if crate::pipeline::is_builder(self.pipeline as This) {
+                crate::pipeline::note_builder_ran();
+            }
         } else {
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }

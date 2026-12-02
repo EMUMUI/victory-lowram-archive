@@ -17,6 +17,9 @@
 
 #[cfg(all(windows, feature = "diagnostics"))]
 mod backreads;
+mod address_probe;
+mod section_probe;
+mod threadname;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
@@ -25,9 +28,14 @@ mod cardmeter;
 mod renderdoc;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod shot;
+mod caps;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod rssmap;
+#[cfg(windows)]
+pub mod stuck;
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
@@ -47,8 +55,32 @@ pub mod framelog;
 mod host;
 #[cfg(windows)]
 mod indirect;
+
+/// One lock for every test that takes memory of its own.
+///
+/// The tests run in threads of one process, and two things they share are
+/// not per-test: the address space (a page one test releases is handed to
+/// another, and `VirtualFree`/`VirtualAlloc` then act on a range the other
+/// still means to use) and the kernel's write-watch state, whose note of a
+/// write outlives the allocation it was made against - so a page freshly
+/// made can already read as written. A lock per module does not keep them
+/// apart; this one does. What it covers is a handful of short tests, and
+/// the suite spends its seconds on the shader and pipeline work.
+#[cfg(test)]
+pub(crate) mod test_lock {
+    /// Held for the length of a test that allocates pages and asks the
+    /// kernel about them.
+    pub(crate) fn memory() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 #[cfg(windows)]
 mod inplace;
+#[cfg(all(windows, test, feature = "diagnostics"))]
+mod vkd3d_probe;
+#[cfg(all(windows, test, feature = "diagnostics"))]
+mod vkd3d_cost;
 pub mod list;
 pub mod object;
 pub mod pipeline;
@@ -84,10 +116,12 @@ mod texback;
 
 #[cfg(windows)]
 pub use host::on_failure;
+pub use host::set_call_dump;
+pub use host::use_heartbeat;
 #[cfg(windows)]
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_view};
 #[cfg(windows)]
 pub use watch::{
-    title_memory_committed, title_memory_reading, title_memory_remapped, title_memory_remapping, title_memory_written,
-    writing as kernel_will_write,
+    crumb, title_memory_committed, title_memory_reading, title_memory_remapped, title_memory_remapping,
+    title_memory_written, writing as kernel_will_write,
 };

@@ -161,11 +161,42 @@ mod device_type {
     }
 
     /// What the title's code maps to each model's device type.
+    ///
+    /// **This one byte is what decides the title's memory budget**: it reads
+    /// `ConsoleMode` from `Software\...\OEM`, and `sub_55deb88` in its own
+    /// code turns the value into an enumeration (0x64 -> 7, 0x60 -> 6,
+    /// 0x40 -> 3, 0x50 -> 4, 0x58 -> 5, 0x68 -> 8, a failed read -> 1).
+    /// `sub_1e1cf60` then keeps only enumerations 1, 6, 7 and 8 (`bt` on
+    /// `0x1c2`) and sizes the virtual reservation from whether the value is
+    /// 6: `(is_series_s | 2) << 33`, that is 24 GiB for Series S and 16 GiB
+    /// for Series X, handed to `XMemVirtualAlloc` and then to
+    /// `D3D12ConfigureVirtualMemoryX`.
+    ///
+    /// What it does **not** read is anything we report elsewhere: the DXGI
+    /// adapter description's memory sizes and `XMemGetWorkingSetStatistics`
+    /// were both measured 2026-11-30 to be never called at all
+    /// (`VICTORY_GPU_OPTIMAL_GIB` tried the first and was证伪 - see
+    /// `notes/BC-DECODER-GAP.md`).
+    ///
+    /// `VICTORY_CONSOLE_MODE=<hex>`: report that byte instead, for finding
+    /// out what the other enumerations do. 0x60 (Series S) was measured
+    /// 2026-11-28 to save 5.9 GB and turn every frame black (906 of 906);
+    /// 0x68 (enumeration 8) is the only other value its own bitmap allows.
     pub(super) fn console_mode(console: Console) -> u32 {
-        match console {
+        static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        OVERRIDE.get_or_init(|| {
+            let value = std::env::var("VICTORY_CONSOLE_MODE")
+                .ok()
+                .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok());
+            if let Some(v) = value {
+                tracing::info!(console_mode = format_args!("{v:#x}"), "console mode overridden");
+            }
+            value
+        })
+        .unwrap_or(match console {
             Console::SeriesX => 0x64,
             Console::SeriesS => 0x60,
-        }
+        })
     }
 
     fn is(text: *const u16, expected: &str) -> bool {

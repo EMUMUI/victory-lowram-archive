@@ -175,6 +175,27 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
+/// Keeps the compiled host pipelines when the title dies of an exception.
+///
+/// The title saves them when it ends normally (`modules::lifecycle` `end`).
+/// A crash never reaches that, so a run that died while building them - the
+/// world-load burst, which is where every fatal sample of ours dies - lost
+/// everything it had compiled, and the next start compiled the same
+/// pipelines again. Registered here because this crate sees both the
+/// loader's crash hooks and the GPU layer.
+#[cfg(windows)]
+pub fn keep_pipelines_on_crash() {
+    victory_loader::before_death(victory_gpu::pipeline::save_pipeline_cache);
+}
+
+/// `VICTORY_HEARTBEAT=1`: a thread that keeps saying whether frames are
+/// advancing (`victory_gpu::host::use_heartbeat`). Registered here because
+/// this crate is the one that sees both the app and the GPU layer.
+#[cfg(windows)]
+pub fn use_heartbeat() {
+    victory_gpu::use_heartbeat();
+}
+
 /// Gives the process the console's millisecond timers. Titles pace
 /// themselves with short waits (the title's audio mixer sleeps
 /// about 4 ms per 5.3 ms block) and cannot tune the timer on the console;

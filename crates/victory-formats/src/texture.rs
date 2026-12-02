@@ -581,6 +581,126 @@ impl Layout {
         self.mips.get(mip as usize).map_or(0, |m| m.depth)
     }
 
+    /// The three axes' address-bit lists: for each axis, the address bit
+    /// every coordinate bit lands on ([`pattern`], before [`spread`]).
+    ///
+    /// [`Layout::offset`] reads its tables, which is fine on the CPU and
+    /// impossible in a shader. These lists are what a shader can use: the
+    /// in-block part of an address is the OR of the address bits the
+    /// coordinate's set bits name, so it folds out of three masks - no
+    /// lookup, and no table to keep. Empty when the layout is linear or
+    /// has no addressing.
+    pub fn axes_bits(&self) -> [Vec<u32>; 3] {
+        if self.pattern[0].is_empty() {
+            return Default::default();
+        }
+        pattern(
+            if self.thick {
+                2
+            } else {
+                usize::from(self.desc.swizzle.display())
+            },
+            u32::from(self.desc.element_bytes.trailing_zeros()),
+            self.desc.swizzle.block_log2().unwrap_or(0),
+        )
+    }
+
+    /// [`Layout::offset`] computed the way a shader would: the block index
+    /// shifted up, plus the OR of the address bits the coordinate's set
+    /// bits name ([`Layout::axes_bits`]). No table is read.
+    ///
+    /// This is the reference the GPU side is held against: a shader that
+    /// bakes the three axes' bit lists in as constants must produce these
+    /// same addresses, and `a_shader_gathers_the_same_texels_detile_produces`
+    /// holds it to the texels [`Layout::detile`] gives.
+    pub fn offset_from_bits(&self, mip: u32, x: u32, y: u32, z: u32) -> Result<u64, Error> {
+        let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
+        let depth = if self.desc.dimension == Dimension::Tex3d {
+            m.depth
+        } else {
+            self.slices
+        };
+        if x >= m.width || y >= m.height || z >= depth || !self.addressable() {
+            return Err(Error::Invalid);
+        }
+        let bits = self.axes_bits();
+        // A linear layout has no bits to fold: rows of elements.
+        if bits[0].is_empty() {
+            let (slice, _) = self.split(z);
+            let base = u64::from(slice) * self.slice_size + m.offset;
+            let row = u64::from(y) * u64::from(m.pitch) + u64::from(x);
+            return Ok(base + row * u64::from(self.desc.element_bytes));
+        }
+        let [bw, bh, bd] = self.block;
+        let log2 = self.alignment.trailing_zeros();
+        let (slice, zz) = self.split(z);
+        let base = u64::from(slice) * self.slice_size + m.offset;
+        let tx = x + m.tail.map_or(0, |t| t.x);
+        let ty = y + m.tail.map_or(0, |t| t.y);
+        let fold = |bits: &[u32], c: u32| {
+            let mut folded = 0u32;
+            for (i, &to) in bits.iter().enumerate() {
+                if (c >> i) & 1 != 0 {
+                    folded |= 1 << to;
+                }
+            }
+            folded
+        };
+        let _ = bd;
+        let row = (u64::from(ty / bh) * u64::from(m.pitch / bw) << log2)
+            + u64::from(fold(&bits[1], ty % bh) | fold(&bits[2], zz));
+        let column = (u64::from(tx / bw) << log2) + u64::from(fold(&bits[0], tx % bw));
+        Ok(base + row + column)
+    }
+
+    /// One texel at the point (`u`, `v`), both in `[0, 1)`, filtered
+    /// bilinearly with the edges clamped - what a host sampler does for
+    /// `D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT` with
+    /// `D3D12_TEXTURE_ADDRESS_MODE_CLAMP`.
+    ///
+    /// `texel` answers the four channels of the texel at (`x`, `y`). It is
+    /// the caller's because the bytes are the caller's: on the console they
+    /// are tiled in the title's memory and read through
+    /// [`Layout::offset_from_bits`], which is the whole point of this
+    /// function - a renderer that keeps no host copy of a texture samples
+    /// it here instead of through a sampler. The shader that does this on
+    /// the card mirrors these lines exactly; this is the reference it is
+    /// held against.
+    ///
+    /// Ties (a coordinate exactly on a texel centre) resolve to that texel,
+    /// as the hardware's do.
+    pub fn sample_bilinear<F>(&self, mip: u32, u: f32, v: f32, texel: F) -> [f32; 4]
+    where
+        F: Fn(u32, u32) -> [f32; 4],
+    {
+        let Some(m) = self.mips.get(mip as usize) else {
+            return [0.0; 4];
+        };
+        if m.width == 0 || m.height == 0 {
+            return [0.0; 4];
+        }
+        // Texel centres sit at (x + 0.5, y + 0.5) in normalised space.
+        let x = u * m.width as f32 - 0.5;
+        let y = v * m.height as f32 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let clamp = |c: f32, hi: u32| -> u32 {
+            let last = hi.saturating_sub(1) as f32;
+            if c < 0.0 { 0 } else if c > last { hi.saturating_sub(1) } else { c as u32 }
+        };
+        let (xa, ya) = (clamp(x0, m.width), clamp(y0, m.height));
+        let (xb, yb) = (clamp(x0 + 1.0, m.width), clamp(y0 + 1.0, m.height));
+        let (p00, p10) = (texel(xa, ya), texel(xb, ya));
+        let (p01, p11) = (texel(xa, yb), texel(xb, yb));
+        let mut out = [0.0f32; 4];
+        for i in 0..4 {
+            let top = p00[i] * (1.0 - fx) + p10[i] * fx;
+            let bottom = p01[i] * (1.0 - fx) + p11[i] * fx;
+            out[i] = top * (1.0 - fy) + bottom * fy;
+        }
+        out
+    }
+
     /// Copies one subresource out of tiled memory (the whole texture,
     /// [`Layout::size`] bytes) into linear rows: mip `mip` of array slice
     /// `slice` (3D: every depth slice of the mip, `slice` 0). Rows are
@@ -880,6 +1000,111 @@ impl Texture {
 mod tests {
     use super::*;
 
+    /// D3D12's standard swizzle, as `D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE`
+    /// defines it: within a 64 KiB tile a 16-bit interleave of the byte
+    /// column and the row.
+    ///
+    ///     xBytesMask = 1010 1010 1000 1111   (0xAA8F)
+    ///     yMask      = 0101 0101 0111 0000   (0x5570)
+    ///     offset     = pdep(x_bytes, xBytesMask) + pdep(y, yMask)
+    ///
+    /// Microsoft documents exactly these two masks and this `_pdep_u32`
+    /// form ("UMA Optimizations: CPU Accessible Textures and Standard
+    /// Swizzle", `D3D12_TEXTURE_LAYOUT` remarks). They are written here by
+    /// hand rather than read from a table, so this is what the console's
+    /// own 64 KiB swizzle is held against.
+    fn pdep(value: u32, mask: u32) -> u32 {
+        let mut out = 0u32;
+        let mut bit = 0u32;
+        for at in 0..32u32 {
+            if mask & (1 << at) == 0 {
+                continue;
+            }
+            if value & (1 << bit) != 0 {
+                out |= 1 << at;
+            }
+            bit += 1;
+        }
+        out
+    }
+
+    fn standard_swizzle(x_bytes: u32, y: u32) -> u32 {
+        const X_BYTES_MASK: u32 = 0xAA8F;
+        const Y_MASK: u32 = 0x5570;
+        pdep(x_bytes, X_BYTES_MASK) + pdep(y, Y_MASK)
+    }
+
+    /// Whether the console's 64 KiB swizzle is D3D12's standard swizzle.
+    ///
+    /// If it is, a title texture could be created with
+    /// `D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE` over the title's own
+    /// memory and sampled without a copy - 78.8% of the texture bytes this
+    /// title asks for are 64 KiB swizzled. If it is not, those bytes need a
+    /// shader to read them and the copy stays.
+    ///
+    /// A 128 by 128 32bpp texture is exactly one 64 KiB tile, so the byte
+    /// offset `offset_from_bits` gives inside it is the intra-tile offset
+    /// the standard swizzle computes. Both lay tiles out in row-major order
+    /// (the documentation says so for both), so agreeing tile by tile
+    /// inside one is agreeing everywhere.
+    #[test]
+    fn the_consoles_64k_swizzle_is_or_is_not_the_standard_one() {
+        let layout = Layout::new(&desc(128, 128, 1, 4, Swizzle::SW_64KB_D)).unwrap();
+        let mut differs = 0u32;
+        let mut shown = 0;
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let ours = layout.offset_from_bits(0, x, y, 0).unwrap() as u32;
+                let theirs = standard_swizzle(x * 4, y);
+                if ours != theirs {
+                    differs += 1;
+                    if shown < 8 {
+                        shown += 1;
+                        eprintln!("({x}, {y}): ours {ours:#06x}, standard {theirs:#06x}");
+                    }
+                }
+            }
+        }
+        // Where each axis bit lands: the basis vectors say exactly which bit
+        // of the two layouts disagrees.
+        let layout0 = Layout::new(&desc(128, 128, 1, 4, Swizzle::SW_64KB_D)).unwrap();
+        for bit in 0..7u32 {
+            let x = 1u32 << bit;
+            let ours = layout0.offset_from_bits(0, x, 0, 0).unwrap() as u32;
+            let theirs = standard_swizzle(x * 4, 0);
+            eprintln!("x bit {bit}: ours {ours:#06x} standard {theirs:#06x}");
+        }
+        for bit in 0..7u32 {
+            let y = 1u32 << bit;
+            let ours = layout0.offset_from_bits(0, 0, y, 0).unwrap() as u32;
+            let theirs = standard_swizzle(0, y);
+            eprintln!("y bit {bit}: ours {ours:#06x} standard {theirs:#06x}");
+        }
+        eprintln!("64 KiB swizzle vs standard swizzle: {differs} of 16384 texels differ");
+        // The basis vectors say the two layouts agree on every bit but one
+        // pair: ours puts x bit 2 at 0x40 and y bit 2 at 0x80, the standard
+        // swaps them. If swapping those two bits of the standard offset is
+        // all it takes, the console's tiles are the standard tiles with that
+        // one transposition - and a shader can undo it for nothing.
+        let mut fixed = 0u32;
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let ours = layout.offset_from_bits(0, x, y, 0).unwrap() as u32;
+                let theirs = standard_swizzle(x * 4, y);
+                let swapped =
+                    (theirs & !0xC0) | ((theirs & 0x40) << 1) | ((theirs & 0x80) >> 1);
+                if ours != swapped {
+                    fixed += 1;
+                }
+            }
+        }
+        eprintln!("after swapping bits 6 and 7: {fixed} of 16384 texels differ");
+        assert_eq!(
+            fixed, 0,
+            "swapping 0x40 and 0x80 does not reconcile the two layouts: {fixed} of 16384 differ"
+        );
+    }
+
     fn desc(w: u32, h: u32, mips: u32, bpe: u32, swizzle: Swizzle) -> Desc {
         Desc {
             dimension: Dimension::Tex2d,
@@ -912,6 +1137,148 @@ mod tests {
             let mut deep = desc(1, 1, 1, 16, swizzle);
             deep.depth = u32::MAX;
             assert_eq!(Layout::new(&deep), Err(Error::Invalid));
+        }
+    }
+
+    /// The console's swizzle as a shader would have to do it: everything
+    /// below goes through [`Layout::offset_from_bits`], which reads no
+    /// table - it folds the axes' address bits. That is what says the GPU
+    /// side could read title memory directly instead of sampling a host
+    /// texture.
+    #[test]
+    fn the_swizzle_is_bit_folds_not_a_table_a_shader_cannot_read() {
+        let cases = [
+            desc(64, 64, 1, 16, Swizzle::SW_64KB_D),
+            desc(100, 60, 1, 4, Swizzle::SW_64KB_D),
+            desc(250, 175, 1, 8, Swizzle::SW_4KB_S),
+            desc(33, 17, 1, 1, Swizzle::SW_4KB_D),
+            desc(40, 9, 1, 2, Swizzle::SW_64KB_S),
+            desc(16, 16, 1, 4, Swizzle::SW_256B_S),
+        ];
+        let mut checked = 0u64;
+        for d in cases {
+            let l = Layout::new(&d).unwrap();
+            if !l.addressable() {
+                continue;
+            }
+            let m = &l.mips[0];
+            for y in 0..m.height {
+                for x in 0..m.width {
+                    let want = l.offset(0, x, y, 0).unwrap();
+                    let got = l.offset_from_bits(0, x, y, 0).unwrap();
+                    assert_eq!(got, want, "{:?} at ({x}, {y})", d.swizzle);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 20_000, "only {checked} texels checked");
+    }
+
+    /// Stage three: on a real layout, the texels a shader would gather
+    /// through the bit-folded address are the very texels `detile`
+    /// produces. `tile` writes an image whose every texel says which one
+    /// it is into console memory, and the two readers - the existing
+    /// detile, and the addressing the GPU side would do instead of
+    /// sampling a host texture - are held against it.
+    #[test]
+    fn a_shader_gathers_the_same_texels_detile_produces() {
+        for d in [
+            desc(64, 64, 1, 4, Swizzle::SW_64KB_D),
+            desc(100, 60, 1, 4, Swizzle::SW_4KB_S),
+            desc(33, 17, 1, 4, Swizzle::SW_256B_S),
+            desc(64, 64, 4, 4, Swizzle::SW_64KB_D),
+            desc(128, 96, 5, 4, Swizzle::SW_4KB_S),
+        ] {
+            let l = Layout::new(&d).unwrap();
+            if !l.addressable() {
+                continue;
+            }
+            let n = d.element_bytes as usize;
+            assert_eq!(n, 4, "the image below writes one u32 a texel");
+            for mip in 0..d.mips {
+                let m = &l.mips[mip as usize];
+                let row_pitch = m.width as usize * n;
+                // An image whose texels name themselves.
+                let mut linear = vec![0u8; row_pitch * m.height as usize];
+                for y in 0..m.height {
+                    for x in 0..m.width {
+                        let value = (x | (y << 16)) as u32;
+                        let at = y as usize * row_pitch + x as usize * n;
+                        linear[at..at + n].copy_from_slice(&value.to_le_bytes());
+                    }
+                }
+                let mut tiled = vec![0u8; l.size as usize];
+                l.tile(&mut tiled, mip, 0, &linear, row_pitch, 0).unwrap();
+                // The existing reader gives the rows back...
+                let mut back = vec![0u8; linear.len()];
+                l.detile(&tiled, mip, 0, &mut back, row_pitch, 0).unwrap();
+                assert_eq!(back, linear, "{:?} mip {mip}: detile", d.swizzle);
+                // ...and so does the address a shader can compute itself.
+                for y in 0..m.height {
+                    for x in 0..m.width {
+                        let at = l.offset_from_bits(mip, x, y, 0).unwrap() as usize;
+                        assert_eq!(
+                            &tiled[at..at + n],
+                            &linear[y as usize * row_pitch + x as usize * n..][..n],
+                            "{:?} mip {mip} at ({x}, {y})",
+                            d.swizzle
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sampling this replaces the sampler with, held against what it
+    /// must do: a flat texture answers the same everywhere, a two-texel
+    /// ramp interpolates exactly, and the edges clamp rather than wrap.
+    #[test]
+    fn bilinear_matches_what_a_host_sampler_does() {
+        let l = Layout::new(&desc(2, 1, 1, 4, Swizzle::SW_4KB_S)).unwrap();
+        let ramp = |x: u32, _y: u32| -> [f32; 4] { [x as f32, 0.0, 0.0, 1.0] };
+        // On a texel's centre the texel itself is answered.
+        assert_eq!(l.sample_bilinear(0, 0.25, 0.5, ramp)[0], 0.0);
+        assert_eq!(l.sample_bilinear(0, 0.75, 0.5, ramp)[0], 1.0);
+        // Between the two centres, halfway.
+        let middle = l.sample_bilinear(0, 0.5, 0.5, ramp)[0];
+        assert!((middle - 0.5).abs() < 1e-6, "the midpoint is a half, got {middle}");
+        // Past the edges it clamps, as CLAMP addressing does.
+        assert_eq!(l.sample_bilinear(0, 0.0, 0.5, ramp)[0], 0.0);
+        assert_eq!(l.sample_bilinear(0, 0.99, 0.5, ramp)[0], 1.0);
+        // A flat texture answers the same value wherever it is asked.
+        let flat = |_x: u32, _y: u32| -> [f32; 4] { [0.25, 0.5, 0.75, 1.0] };
+        for (u, v) in [(0.0, 0.0), (0.5, 0.5), (0.99, 0.99), (0.3, 0.7)] {
+            assert_eq!(l.sample_bilinear(0, u, v, flat), [0.25, 0.5, 0.75, 1.0], "({u}, {v})");
+        }
+    }
+
+    /// The filtered answer is the weighted sum of the four texels around
+    /// the point, for every point of a small texture: held against the
+    /// definition rather than against itself.
+    #[test]
+    fn bilinear_is_the_weighted_sum_of_the_four_around_the_point() {
+        let l = Layout::new(&desc(4, 4, 1, 4, Swizzle::SW_4KB_S)).unwrap();
+        let value = |x: u32, y: u32| -> [f32; 4] { [x as f32 * 16.0, y as f32 * 16.0, 0.0, 255.0] };
+        for i in 0..=16 {
+            for j in 0..=16 {
+                let (u, v) = (i as f32 / 16.0, j as f32 / 16.0);
+                let got = l.sample_bilinear(0, u, v, value);
+                // The definition, written out here from the texture's size.
+                let x = u * 4.0 - 0.5;
+                let y = v * 4.0 - 0.5;
+                let (x0, y0) = (x.floor(), y.floor());
+                let (fx, fy) = (x - x0, y - y0);
+                let c = |t: f32| -> u32 { (t.max(0.0).min(3.0)) as u32 };
+                let (xa, ya, xb, yb) = (c(x0), c(y0), c(x0 + 1.0), c(y0 + 1.0));
+                for ch in 0..4 {
+                    let p00 = value(xa, ya)[ch];
+                    let p10 = value(xb, ya)[ch];
+                    let p01 = value(xa, yb)[ch];
+                    let p11 = value(xb, yb)[ch];
+                    let want = (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy) + (p01 * (1.0 - fx) + p11 * fx) * fy;
+                    assert!((got[ch] - want).abs() < 1e-4, "({u}, {v}) channel {ch}: {} vs {want}", got[ch]);
+                }
+            }
         }
     }
 

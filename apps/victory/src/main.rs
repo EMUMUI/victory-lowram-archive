@@ -130,6 +130,15 @@ enum Console {
 
 fn main() -> Result<()> {
     victory_core::logging::init("info");
+    // `VICTORY_WS_CAP_MB`: cap the working set so Windows pages out what is
+    // cold, the way the console's kernel does - a console title never frees its
+    // own physical pages, and this machine's 31.6 GB means nothing would ever be
+    // trimmed on its own.
+    victory_hle::wscap::start_working_set_cap();
+    // What each thread was last asking the layer for, for the heartbeat to
+    // print when frames stop: the crash report carries the same list, but with
+    // the call log on, the run is killed by the guard before it crashes.
+    victory_hle::wscap::set_call_dump(|| victory_loader::thread_calls(8));
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {

@@ -1400,7 +1400,17 @@ impl<'a> Lower<'a> {
                 s.lds_dwords += 1;
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
-                s.wave_size = Some(wave);
+                // A local lowering (each host wave a wave of its own, no
+                // exchange between halves) has no 64-lane wave left to ask
+                // for: the program runs in waves of 32 and must say so, or
+                // the caller sees `wave Some(64)` and counts the form as
+                // having failed. That is what kept a title's
+                // `a lane mask exchanged where not every lane runs` compute
+                // (its ray-tracing structure builder, 335 to 1,481 draws a
+                // frame) out of reach: every local form lowered, and every
+                // one of them reported 64.
+                let declared = if LOCAL_WAVES.get() { 32 } else { wave };
+                s.wave_size = Some(declared);
             }
         }
         // The title's barriers a thread of the group may never reach, which
@@ -3156,16 +3166,27 @@ impl<'a> Lower<'a> {
                 if self.exchange.is_some() {
                     // a host wave's ballot is its half's 32 bits: the halves exchange them
                     let b = self.def_block.get(&lo).copied();
+                    // `local_any`: each host wave is a wave of its own, so the
+                    // halves have nothing to exchange and a mask that would
+                    // need every lane to run is not asked for. What it answers
+                    // is each half's own 32 bits, not the console's 64 - which
+                    // is why this form is the last resort and off by default.
+                    let solo = self.local_any;
                     if self.local {
                         if !self.local_ok && !self.local_any {
                             return Err("a lane mask read as data in a half-wave");
                         }
-                    } else if !self.exchange.as_ref().is_some_and(|e| e.1) && !b.is_none_or(|b| self.all_lanes(b)) {
+                    } else if !self.exchange.as_ref().is_some_and(|e| e.1)
+                        && !b.is_none_or(|b| self.all_lanes(b))
+                        && !solo
+                    {
                         // (a group of 32 or fewer has no other half to exchange with)
                         need(b.unwrap_or(0));
                         return Err("a lane mask exchanged where not every lane runs");
                     }
-                    xy = self.exchange_halves(at, xy.0);
+                    if !solo {
+                        xy = self.exchange_halves(at, xy.0);
+                    }
                 }
                 self.ballots.insert(lo, xy);
                 xy
@@ -3807,12 +3828,17 @@ impl<'a> Lower<'a> {
         if !self.exchange.as_ref().is_some_and(|e| !e.1) {
             return Ok(some);
         }
-        if !made.is_none_or(|b| self.all_lanes(b)) {
+        if !made.is_none_or(|b| self.all_lanes(b)) && !self.local_any {
             need(made.unwrap_or(0));
             return Err("a lane mask exchanged where not every lane runs");
         }
         let some = self.s.m.cast(at, Cast::ZExt, some, i32t);
-        let (lo, hi) = self.exchange_halves(at, some);
+        let (lo, hi) = if self.local_any {
+            // Each host wave is its own wave: nothing to exchange.
+            (some, some)
+        } else {
+            self.exchange_halves(at, some)
+        };
         let both = self.s.m.bin(at, Bin::Or, lo, hi);
         let z = self.s.m.i32(0);
         Ok(self.s.m.cmp(at, pred::NE, both, z))
@@ -7478,8 +7504,14 @@ impl<'a> Lower<'a> {
                     // the console's.
                     None if self.mask_data == MaskData::Console => {
                         // Each host wave taken as a wave of its own has no
-                        // console lane numbers to pick the bits by.
-                        if self.local {
+                        // console lane numbers to pick the bits by - unless
+                        // the caller asked for that lowering anyway
+                        // (`VICTORY_WAVE_LOCAL=any`): then the wave's own
+                        // lane index, 0..31, picks the bit, which is what a
+                        // console program lowered per half-wave means. Its
+                        // answer is the half's, not the console's, which is
+                        // why it is the last resort.
+                        if self.local && !self.local_any {
                             return Err("a constant lane mask in a half-wave");
                         }
                         let m = mask.ok_or(UNTRACKED)?;
